@@ -10,9 +10,27 @@
 *.tmp
 *.temp
 
-# Service Account Keys (DO NOT COMMIT)
+# Service Account Keys (DO NOT COMMIT - SENSITIVE DATA)
 service-account-key.json
 *-service-account-key.json
+**/service-account-key.json
+
+# Download folders (user data)
+egx_pdfs/
+downloads/
+
+# Node modules (if using npm)
+node_modules/
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+Thumbs.db
 
 
 
