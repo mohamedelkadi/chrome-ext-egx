@@ -1,11 +1,9 @@
-// Background service worker for handling downloads and tab management
+// Background service worker for handling uploads and tab management
 
 // Import service account auth (will be available via importScripts in service worker)
 importScripts('service-account-auth.js');
 
-// Download tracking
-const downloadTracker = new Map(); // downloadId -> {url, filename, status, progress, recordId}
-const urlToDownloadId = new Map(); // url -> downloadId
+// URL to record ID mapping (from API)
 const urlToRecordId = new Map(); // url -> recordId (from API)
 
 // Load config helper
@@ -103,70 +101,6 @@ async function fetchUrlsFromEndpoint() {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === 'downloadPDF') {
-    // Download the PDF using background script (different fingerprint)
-    let filename = message.filename || getFileNameFromUrl(message.url);
-    
-    // Ensure filename includes egx_pdfs directory
-    if (!filename.startsWith('egx_pdfs/')) {
-      filename = `egx_pdfs/${filename}`;
-    }
-    
-    // Note: chrome.downloads API doesn't support headers option
-    // But background script context has different fingerprint
-    console.log(`[Background] Starting download: ${filename}`);
-    console.log(`[Background] URL: ${message.url}`);
-    
-    chrome.downloads.download({
-      url: message.url,
-      saveAs: false,
-      filename: filename
-    }, (downloadId) => {
-      if (chrome.runtime.lastError) {
-        console.error(`[Background] Download error for ${filename}:`, chrome.runtime.lastError);
-        sendResponse({ success: false, error: chrome.runtime.lastError.message, url: message.url });
-      } else {
-        console.log(`[Background] ✅ Download started: ${filename} (ID: ${downloadId})`);
-        // Track download
-        downloadTracker.set(downloadId, {
-          url: message.url,
-          filename: filename,
-          status: 'downloading',
-          progress: 0
-        });
-        urlToDownloadId.set(message.url, downloadId);
-        sendResponse({ success: true, downloadId, filename, url: message.url });
-      }
-    });
-    return true; // Keep channel open for async response
-  }
-  
-  if (message.type === 'downloadPDFs') {
-    // Download multiple PDFs with delays
-    const urls = message.urls || [];
-    console.log(`Starting batch download of ${urls.length} PDFs`);
-    
-    urls.forEach((url, index) => {
-      setTimeout(() => {
-        const filename = getFileNameFromUrl(url);
-        chrome.downloads.download({
-          url: url,
-          saveAs: false,
-          filename: filename
-        }, (downloadId) => {
-          if (chrome.runtime.lastError) {
-            console.error(`Download failed for ${filename}:`, chrome.runtime.lastError);
-          } else {
-            console.log(`Download started: ${filename} (ID: ${downloadId})`);
-          }
-        });
-      }, index * 3000 + Math.random() * 2000); // 3-5 seconds between each
-    });
-    
-    sendResponse({ success: true, count: urls.length });
-    return true;
-  }
-  
   if (message.type === 'openTab') {
     // Open tab in background
     chrome.tabs.create({
@@ -174,71 +108,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       active: false
     }, (tab) => {
       sendResponse(tab);
-    });
-    return true;
-  }
-  
-  if (message.type === 'pdfTabOpened') {
-    // PDF tab was opened, auto-download it
-    console.log(`[Background] PDF tab opened: ${message.filename}`);
-    let filename = message.filename || getFileNameFromUrl(message.url);
-    
-    // Ensure filename includes egx_pdfs directory
-    if (!filename.startsWith('egx_pdfs/')) {
-      filename = `egx_pdfs/${filename}`;
-    }
-    
-    chrome.downloads.download({
-      url: message.url,
-      saveAs: false,
-      filename: filename
-    }, (downloadId) => {
-      if (chrome.runtime.lastError) {
-        console.error(`[Background] Download error: ${chrome.runtime.lastError.message}`);
-      } else {
-        console.log(`[Background] ✅ Auto-download started: ${filename} (ID: ${downloadId})`);
-      }
-    });
-    
-    sendResponse({ success: true });
-    return true;
-  }
-  
-  if (message.type === 'downloadAllOpenPDFs') {
-    // Download PDFs from all open tabs
-    chrome.tabs.query({}, (tabs) => {
-      const pdfTabs = tabs.filter(tab => 
-        tab.url && tab.url.includes('egx.com.eg') && tab.url.includes('.pdf')
-      );
-      
-      console.log(`[Background] Found ${pdfTabs.length} PDF tabs`);
-      
-      pdfTabs.forEach((tab, index) => {
-        setTimeout(() => {
-          const filename = getFileNameFromUrl(tab.url);
-          chrome.downloads.download({
-            url: tab.url,
-            saveAs: false,
-            filename: filename
-          }, (downloadId) => {
-            if (chrome.runtime.lastError) {
-              console.error(`[Background] Failed: ${filename} - ${chrome.runtime.lastError.message}`);
-            } else {
-              console.log(`[Background] ✅ Downloading: ${filename} (ID: ${downloadId})`);
-              // Track download
-              downloadTracker.set(downloadId, {
-                url: tab.url,
-                filename: filename,
-                status: 'downloading',
-                progress: 0
-              });
-              urlToDownloadId.set(tab.url, downloadId);
-            }
-          });
-        }, index * 1000); // 1 second between each
-      });
-      
-      sendResponse({ success: true, count: pdfTabs.length });
     });
     return true;
   }
@@ -344,23 +213,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   
-  if (message.type === 'getStatus') {
-    // Get download/upload status for all tracked PDFs
-    const status = {};
-    downloadTracker.forEach((info, downloadId) => {
-      status[info.url] = {
-        status: info.status,
-        downloaded: info.status === 'completed',
-        uploaded: info.uploaded || false,
-        progress: info.progress || 0,
-        error: info.error || null
-      };
-    });
-    
-    sendResponse({ success: true, status: status });
-    return true;
-  }
-  
   if (message.type === 'getDriveToken') {
     // Get Drive access token for content scripts
     getDriveToken().then(result => {
@@ -385,11 +237,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // Upload multiple PDFs
     const urls = message.urls || [];
     Promise.all(urls.map(url => {
-      const tracked = Array.from(downloadTracker.values()).find(t => t.url === url);
-      if (tracked) {
-        return handleUpload(url, tracked.filename);
-      }
-      return Promise.resolve({ success: false, error: 'PDF not found' });
+      // Extract filename from URL for upload
+      const filename = getFileNameFromUrlForDrive(url);
+      return handleUpload(url, filename);
     })).then(results => {
       sendResponse({ success: true, results: results });
     });
@@ -524,17 +374,6 @@ async function handleUpload(url, filename) {
     // Upload to Google Drive
     const uploadResult = await uploadToDrive(url, filename, config);
     
-    // Update tracked download
-    const downloadId = urlToDownloadId.get(url);
-    if (downloadId) {
-      const tracked = downloadTracker.get(downloadId);
-      if (tracked) {
-        tracked.uploaded = uploadResult.success;
-        tracked.uploadStatus = uploadResult.success ? 'uploaded' : 'error';
-        tracked.uploadError = uploadResult.error || null;
-      }
-    }
-    
     // If upload successful, update API record
     if (uploadResult.success && uploadResult.webViewLink) {
       const recordId = urlToRecordId.get(url);
@@ -553,13 +392,6 @@ async function handleUpload(url, filename) {
         console.warn(`[Background] No record ID found for URL: ${url}`);
       }
     }
-    
-    // Notify download page
-    notifyDownloadPage(url, {
-      status: uploadResult.success ? 'uploaded' : 'error',
-      uploaded: uploadResult.success,
-      error: uploadResult.error || null
-    });
     
     return uploadResult;
   } catch (error) {
@@ -869,30 +701,6 @@ async function getDriveToken() {
   return await serviceAccountAuth.getAccessToken();
 }
 
-function getFileNameFromUrl(url) {
-  try {
-    const urlObj = new URL(url);
-    const pathname = urlObj.pathname;
-    let fileName = pathname.split('/').pop() || 'document.pdf';
-    
-    // Clean up filename
-    fileName = decodeURIComponent(fileName);
-    
-    // Ensure .pdf extension
-    if (!fileName.toLowerCase().endsWith('.pdf')) {
-      fileName += '.pdf';
-    }
-    
-    // Remove invalid characters
-    fileName = fileName.replace(/[<>:"/\\|?*]/g, '_');
-    
-    // Prepend egx_pdfs directory (Chrome will create it if it doesn't exist)
-    return `egx_pdfs/${fileName}`;
-  } catch (e) {
-    return 'egx_pdfs/document.pdf';
-  }
-}
-
 // Extract filename from URL for Drive uploads (without directory prefix)
 // This is the source of truth for the correct filename
 function getFileNameFromUrlForDrive(url) {
@@ -952,134 +760,5 @@ function getDriveFileName(filenameOrPath) {
   return fileName;
 }
 
-// Handle download events - monitor download progress
-chrome.downloads.onCreated.addListener((downloadItem) => {
-  console.log(`[Background] 📥 Download created: ${downloadItem.filename} (ID: ${downloadItem.id})`);
-  console.log(`[Background] URL: ${downloadItem.url}`);
-  console.log(`[Background] State: ${downloadItem.state}`);
-  
-  // Track download
-  if (downloadItem.url && downloadItem.url.includes('.pdf')) {
-    const recordId = urlToRecordId.get(downloadItem.url);
-    downloadTracker.set(downloadItem.id, {
-      url: downloadItem.url,
-      filename: downloadItem.filename,
-      status: 'downloading',
-      progress: 0,
-      uploaded: false,
-      recordId: recordId
-    });
-    urlToDownloadId.set(downloadItem.url, downloadItem.id);
-    
-    // Notify download page if open
-    notifyDownloadPage(downloadItem.url, {
-      status: 'downloading',
-      progress: 0
-    });
-  }
-});
-
-chrome.downloads.onChanged.addListener((downloadDelta) => {
-  const downloadId = downloadDelta.id;
-  const tracked = downloadTracker.get(downloadId);
-  
-  if (!tracked) return;
-  
-  // Update progress
-  if (downloadDelta.bytesReceived !== undefined && downloadDelta.totalBytes !== undefined) {
-    const progress = downloadDelta.totalBytes > 0 
-      ? Math.round((downloadDelta.bytesReceived / downloadDelta.totalBytes) * 100)
-      : 0;
-    tracked.progress = progress;
-    
-    notifyDownloadPage(tracked.url, {
-      status: 'downloading',
-      progress: progress
-    });
-  }
-  
-  // Handle state changes
-  if (downloadDelta.state) {
-    const newState = downloadDelta.state.current;
-    console.log(`[Background] Download ${downloadId} state changed: ${newState}`);
-    
-    tracked.status = newState;
-    
-    if (newState === 'complete') {
-      console.log(`[Background] ✅ Download completed: ${downloadId}`);
-      tracked.status = 'completed';
-      tracked.progress = 100;
-      
-      notifyDownloadPage(tracked.url, {
-        status: 'completed',
-        progress: 100
-      });
-      
-      // Trigger auto-upload if enabled
-      getConfig().then(config => {
-        if (config.autoUpload) {
-          // Upload will be handled by upload integration
-          setTimeout(() => {
-            chrome.runtime.sendMessage({
-              type: 'uploadPDF',
-              url: tracked.url,
-              filename: tracked.filename
-            });
-          }, 1000);
-        }
-      });
-      
-    } else if (newState === 'interrupted') {
-      console.error(`[Background] ❌ Download interrupted: ${downloadId}`);
-      tracked.status = 'error';
-      const error = downloadDelta.error ? downloadDelta.error.current : 'Download interrupted';
-      tracked.error = error;
-      
-      notifyDownloadPage(tracked.url, {
-        status: 'error',
-        error: error
-      });
-      
-      if (downloadDelta.error) {
-        console.error(`[Background] Error: ${downloadDelta.error.current}`);
-      }
-    }
-  }
-});
-
-// Notify download page of status changes
-function notifyDownloadPage(url, statusUpdate) {
-  // Since download-page.html is an extension page, use chrome.runtime.sendMessage
-  // The page listens via chrome.runtime.onMessage
-  const message = {
-    type: 'EGX_EXTENSION_RESPONSE',
-    action: 'downloadStatus',
-    data: {
-      url: url,
-      ...statusUpdate
-    }
-  };
-  
-  console.log('[Background] Notifying download page:', message);
-  
-  // Try to send to extension page via runtime message
-  chrome.runtime.sendMessage(message).catch((err) => {
-    // Ignore errors - page might not be ready or not open
-    console.log('[Background] Could not send message to download page (might not be open):', err);
-  });
-  
-  // Also try to find the tab and send via tabs API (for extension pages opened as tabs)
-  chrome.tabs.query({}, (tabs) => {
-    tabs.forEach(tab => {
-      if (tab.url && tab.url.includes('download-page.html')) {
-        // For extension pages, we can't use chrome.tabs.sendMessage without content script
-        // But chrome.runtime.sendMessage should work
-        console.log('[Background] Found download page tab:', tab.id);
-      }
-    });
-  });
-}
-
-// No need to inject - download-page.html is an extension page and can use chrome.runtime directly
 
 
