@@ -14,7 +14,6 @@ document.addEventListener('DOMContentLoaded', () => {
 function setupEventListeners() {
   document.getElementById('fetchUrlsBtn').addEventListener('click', fetchUrls);
   document.getElementById('openAllTabsBtn').addEventListener('click', openAllInTabs);
-  document.getElementById('downloadFromTabsBtn').addEventListener('click', downloadFromTabs);
   document.getElementById('uploadAllBtn').addEventListener('click', uploadAll);
   
   // Listen for messages from background script
@@ -72,9 +71,6 @@ function handleMessage(event) {
       case 'openTabs':
       case 'openAllTabs':
         handleTabsOpened(data, error);
-        break;
-      case 'downloadPDF':
-        handleDownloadPDFResponse(data, error);
         break;
       case 'uploadPDF':
         handleUploadPDFResponse(data, error);
@@ -170,9 +166,8 @@ function renderPDFList() {
       </div>
       <div class="pdf-url">${escapedUrl}</div>
       <div class="pdf-actions">
-        <button class="btn-secondary btn-open" data-url="${url.replace(/"/g, '&quot;')}">Open</button>
-        <button class="btn-primary btn-download" data-url="${url.replace(/"/g, '&quot;')}" ${status.downloaded ? 'disabled' : ''}>
-          ${status.downloaded ? 'Downloaded' : 'Download'}
+        <button class="btn-secondary btn-open" data-url="${url.replace(/"/g, '&quot;')}">
+          ${status.downloaded ? 'Open' : 'Open & Download'}
         </button>
         <button class="btn-upload btn-upload-single" data-url="${url.replace(/"/g, '&quot;')}" ${!status.downloaded || status.uploaded ? 'disabled' : ''}>
           ${status.uploaded ? 'Uploaded' : 'Upload'}
@@ -183,11 +178,9 @@ function renderPDFList() {
     
     // Add event listeners
     const openBtn = li.querySelector('.btn-open');
-    const downloadBtn = li.querySelector('.btn-download');
     const uploadBtn = li.querySelector('.btn-upload-single');
     
     openBtn.addEventListener('click', () => openPDF(url));
-    downloadBtn.addEventListener('click', () => downloadPDF(url));
     uploadBtn.addEventListener('click', () => uploadPDF(url));
     
     list.appendChild(li);
@@ -223,48 +216,6 @@ function getStatusText(status) {
 
 function openPDF(url) {
   window.open(url, '_blank');
-}
-
-function downloadPDF(url) {
-  console.log('[Download Page] Downloading PDF:', url);
-  if (!pdfStatus[url]) {
-    pdfStatus[url] = { status: 'pending', downloaded: false, uploaded: false, error: null };
-  }
-  
-  pdfStatus[url].status = 'downloading';
-  pdfStatus[url].progress = 0;
-  renderPDFList();
-  
-  sendToBackground({
-    type: 'downloadPDF',
-    url: url
-  });
-}
-
-function handleDownloadPDFResponse(data, error) {
-  console.log('[Download Page] Download response:', { data, error });
-  if (error) {
-    // Find the URL from the error or data
-    const url = data?.url || Object.keys(pdfStatus).find(url => pdfStatus[url].status === 'downloading');
-    if (url && pdfStatus[url]) {
-      pdfStatus[url].status = 'error';
-      pdfStatus[url].error = error;
-      renderPDFList();
-      updateStatusBar();
-    }
-    return;
-  }
-  
-  if (data && data.success) {
-    const url = data.url || Object.keys(pdfStatus).find(url => pdfStatus[url].status === 'downloading');
-    if (url && pdfStatus[url]) {
-      pdfStatus[url].status = 'downloading';
-      pdfStatus[url].progress = 50;
-      renderPDFList();
-      updateStatusBar();
-      // Status will be updated by download tracker when complete
-    }
-  }
 }
 
 function uploadPDF(url) {
@@ -319,12 +270,6 @@ function openAllInTabs() {
   });
 }
 
-function downloadFromTabs() {
-  sendToBackground({
-    type: 'downloadAllOpenPDFs'
-  });
-}
-
 function uploadAll() {
   const toUpload = pdfUrls.filter(url => {
     const status = pdfStatus[url];
@@ -348,7 +293,7 @@ function handleTabsOpened(data, error) {
     return;
   }
   
-  document.getElementById('downloadFromTabsBtn').disabled = false;
+  // Re-enable the button after opening tabs
   document.getElementById('openAllTabsBtn').disabled = false;
 }
 
@@ -412,6 +357,5 @@ function showError(message) {
 
 // Functions are now called via event listeners, but keep them on window for compatibility
 window.openPDF = openPDF;
-window.downloadPDF = downloadPDF;
 window.uploadPDF = uploadPDF;
 
