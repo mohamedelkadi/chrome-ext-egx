@@ -195,40 +195,25 @@
 </head>
 <body>
   <div class="header">
-    <h1>📄 EGX PDF Extractor</h1>
-    <p>Extract PDFs from news pages</p>
+    <h1>📄 EGX PDF Download Manager</h1>
+    <p>Download and manage PDF files from EGX</p>
   </div>
   
   <div class="controls">
-    <button id="startBtn" class="btn-primary">Start Extraction</button>
-    <button id="stopBtn" class="btn-danger" disabled>Stop</button>
-    <button id="exportBtn" class="btn-secondary" style="margin-top: 10px;">Export PDF Links</button>
+    <button id="openDownloadPageBtn" class="btn-primary" style="width: 100%; padding: 16px; font-size: 16px;">
+      📄 Open Download Manager
+    </button>
   </div>
   
-  <div class="options">
-    <div class="option-item">
-      <input type="checkbox" id="autoDownload" checked>
-      <label for="autoDownload">Auto-download PDFs</label>
-    </div>
-    <div class="option-item">
-      <input type="checkbox" id="openPages" checked>
-      <label for="openPages">Open news pages in background tabs</label>
-    </div>
+  <div style="padding: 15px; background: white; border-radius: 6px; margin-top: 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+    <p style="font-size: 12px; color: #666; line-height: 1.6;">
+      Use the Download Manager to:
+      <br>• Fetch PDF URLs from your API endpoint
+      <br>• Download PDFs automatically
+      <br>• Upload to Google Drive
+      <br>• Track download and upload progress
+    </p>
   </div>
-  
-  <div class="progress-section">
-    <div class="stats">
-      <span>Pages: <span id="pagesCount">0</span></span>
-      <span>PDFs Found: <span id="pdfsCount">0</span></span>
-      <span>Downloaded: <span id="downloadedCount">0</span></span>
-    </div>
-    <div class="progress-bar">
-      <div class="progress-fill" id="progressFill"></div>
-    </div>
-    <div class="status idle" id="status">Ready</div>
-  </div>
-  
-  <div class="log" id="log"></div>
   
   <script src="popup.js"></script>
 </body>
