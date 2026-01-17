@@ -9,35 +9,60 @@
     console.log('📄 PDF page detected:', window.location.href);
     
     // Wait for PDF to load
-    setTimeout(() => {
-      // Method 1: Trigger download via link click
-      const filename = window.location.href.split('/').pop();
-      console.log('📥 Attempting to download:', filename);
+    setTimeout(async () => {
+      // Extract filename from URL
+      const originalFilename = window.location.href.split('/').pop();
+      console.log('📥 Attempting to download:', originalFilename);
       
-      // Create download link
-      const link = document.createElement('a');
-      link.href = window.location.href;
-      link.download = filename;
-      link.style.display = 'none';
-      document.body.appendChild(link);
-      
-      // Click it
-      link.click();
-      
-      // Clean up
-      setTimeout(() => {
-        document.body.removeChild(link);
-      }, 1000);
-      
-      console.log('✅ Download triggered for:', filename);
-      
-      // Also notify background script
-      if (typeof chrome !== 'undefined' && chrome.runtime) {
-        chrome.runtime.sendMessage({
-          type: 'pdfTabOpened',
-          url: window.location.href,
-          filename: filename
-        });
+      try {
+        // Fetch the PDF as a blob in the page context (preserves cookies/session)
+        const response = await fetch(window.location.href);
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        }
+        
+        const blob = await response.blob();
+        console.log('✅ PDF fetched, size:', blob.size, 'bytes');
+        
+        // Convert blob to data URL to avoid CORS issues with downloads
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const dataUrl = reader.result;
+          
+          // Send to background script with the data URL
+          if (typeof chrome !== 'undefined' && chrome.runtime) {
+            chrome.runtime.sendMessage({
+              type: 'downloadPDFToDir',
+              dataUrl: dataUrl,
+              filename: originalFilename
+            }, (response) => {
+              if (response && response.success) {
+                console.log('✅ Download triggered for:', originalFilename);
+              } else {
+                console.error('❌ Download failed:', response?.error);
+              }
+            });
+          }
+        };
+        reader.readAsDataURL(blob);
+        
+      } catch (error) {
+        console.error('❌ Failed to fetch PDF:', error);
+        
+        // Fallback: try direct URL download
+        if (typeof chrome !== 'undefined' && chrome.runtime) {
+          chrome.runtime.sendMessage({
+            type: 'downloadPDFToDir',
+            url: window.location.href,
+            filename: originalFilename
+          }, (response) => {
+            if (response && response.success) {
+              console.log('✅ Fallback download triggered for:', originalFilename);
+            } else {
+              console.error('❌ Fallback download failed:', response?.error);
+            }
+          });
+        }
       }
     }, 2000); // Wait 2 seconds for PDF to load
   }

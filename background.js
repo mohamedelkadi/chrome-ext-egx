@@ -364,6 +364,49 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   }
+  
+  if (message.type === 'downloadPDFToDir') {
+    // Download PDF to egx_pdfs subdirectory
+    const filename = message.filename;
+    
+    // Check if we received a data URL (blob) or a regular URL
+    if (message.dataUrl) {
+      // Use data URL from content script (preserves session/cookies)
+      chrome.downloads.download({
+        url: message.dataUrl,
+        filename: `egx_pdfs/${filename}`,
+        saveAs: false,
+        conflictAction: 'uniquify'
+      }, (downloadId) => {
+        if (chrome.runtime.lastError) {
+          console.error('[Background] Download failed:', chrome.runtime.lastError);
+          sendResponse({ success: false, error: chrome.runtime.lastError.message });
+        } else {
+          console.log(`[Background] ✅ Download started: egx_pdfs/${filename} (ID: ${downloadId})`);
+          sendResponse({ success: true, downloadId: downloadId });
+        }
+      });
+    } else if (message.url) {
+      // Fallback: try direct URL download
+      chrome.downloads.download({
+        url: message.url,
+        filename: `egx_pdfs/${filename}`,
+        saveAs: false,
+        conflictAction: 'uniquify'
+      }, (downloadId) => {
+        if (chrome.runtime.lastError) {
+          console.error('[Background] Download failed:', chrome.runtime.lastError);
+          sendResponse({ success: false, error: chrome.runtime.lastError.message });
+        } else {
+          console.log(`[Background] ✅ Download started: egx_pdfs/${filename} (ID: ${downloadId})`);
+          sendResponse({ success: true, downloadId: downloadId });
+        }
+      });
+    } else {
+      sendResponse({ success: false, error: 'No URL or data provided' });
+    }
+    return true;
+  }
 });
 
 // Drive Upload handler
