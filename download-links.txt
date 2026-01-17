@@ -1,0 +1,20 @@
+EGX PDF Direct Links
+====================
+
+Open each link in your browser and save (Ctrl+S or Cmd+S):
+
+1. https://www.egx.com.eg/downloads/Bulletins/313171_1.pdf
+2. https://www.egx.com.eg/downloads/Bulletins/328653_1.pdf
+3. https://www.egx.com.eg/downloads/Bulletins/332706_1.pdf
+4. https://www.egx.com.eg/downloads/Bulletins/332707_1.pdf
+5. https://www.egx.com.eg/downloads/Bulletins/332710_1.pdf
+
+Instructions:
+1. Right-click each link above
+2. Select "Open link in new tab"
+3. In each tab, press Ctrl+S (Windows/Linux) or Cmd+S (Mac)
+4. Save the PDF
+
+Or use download-manual.html for a better interface.
+
+

@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>EGX PDF Extractor</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body {
+      width: 400px;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      background: #f5f5f5;
+    }
+    
+    .header {
+      text-align: center;
+      margin-bottom: 20px;
+    }
+    
+    .header h1 {
+      font-size: 18px;
+      color: #333;
+      margin-bottom: 5px;
+    }
+    
+    .header p {
+      font-size: 12px;
+      color: #666;
+    }
+    
+    .controls {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+    
+    button {
+      padding: 12px 20px;
+      border: none;
+      border-radius: 6px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    
+    .btn-primary {
+      background: #4CAF50;
+      color: white;
+    }
+    
+    .btn-primary:hover:not(:disabled) {
+      background: #45a049;
+    }
+    
+    .btn-secondary {
+      background: #2196F3;
+      color: white;
+    }
+    
+    .btn-secondary:hover:not(:disabled) {
+      background: #0b7dda;
+    }
+    
+    .btn-danger {
+      background: #f44336;
+      color: white;
+    }
+    
+    .btn-danger:hover:not(:disabled) {
+      background: #da190b;
+    }
+    
+    .progress-section {
+      margin-top: 20px;
+      padding: 15px;
+      background: white;
+      border-radius: 6px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    
+    .progress-bar {
+      width: 100%;
+      height: 8px;
+      background: #e0e0e0;
+      border-radius: 4px;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #4CAF50, #45a049);
+      width: 0%;
+      transition: width 0.3s;
+    }
+    
+    .stats {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: #666;
+      margin-bottom: 10px;
+    }
+    
+    .log {
+      max-height: 200px;
+      overflow-y: auto;
+      font-size: 11px;
+      font-family: 'Courier New', monospace;
+      background: #f9f9f9;
+      padding: 10px;
+      border-radius: 4px;
+      border: 1px solid #e0e0e0;
+    }
+    
+    .log-entry {
+      margin-bottom: 5px;
+      padding: 3px 0;
+    }
+    
+    .log-entry.success {
+      color: #4CAF50;
+    }
+    
+    .log-entry.error {
+      color: #f44336;
+    }
+    
+    .log-entry.info {
+      color: #2196F3;
+    }
+    
+    .options {
+      margin-top: 15px;
+      padding: 15px;
+      background: white;
+      border-radius: 6px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    
+    .option-item {
+      display: flex;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    
+    .option-item label {
+      font-size: 13px;
+      color: #333;
+      margin-left: 8px;
+      cursor: pointer;
+    }
+    
+    .option-item input[type="checkbox"] {
+      cursor: pointer;
+    }
+    
+    .status {
+      text-align: center;
+      padding: 10px;
+      margin-top: 10px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    
+    .status.idle {
+      background: #e3f2fd;
+      color: #1976d2;
+    }
+    
+    .status.running {
+      background: #fff3e0;
+      color: #f57c00;
+    }
+    
+    .status.complete {
+      background: #e8f5e9;
+      color: #388e3c;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>📄 EGX PDF Extractor</h1>
+    <p>Extract PDFs from news pages</p>
+  </div>
+  
+  <div class="controls">
+    <button id="startBtn" class="btn-primary">Start Extraction</button>
+    <button id="stopBtn" class="btn-danger" disabled>Stop</button>
+    <button id="exportBtn" class="btn-secondary" style="margin-top: 10px;">Export PDF Links</button>
+  </div>
+  
+  <div class="options">
+    <div class="option-item">
+      <input type="checkbox" id="autoDownload" checked>
+      <label for="autoDownload">Auto-download PDFs</label>
+    </div>
+    <div class="option-item">
+      <input type="checkbox" id="openPages" checked>
+      <label for="openPages">Open news pages in background tabs</label>
+    </div>
+  </div>
+  
+  <div class="progress-section">
+    <div class="stats">
+      <span>Pages: <span id="pagesCount">0</span></span>
+      <span>PDFs Found: <span id="pdfsCount">0</span></span>
+      <span>Downloaded: <span id="downloadedCount">0</span></span>
+    </div>
+    <div class="progress-bar">
+      <div class="progress-fill" id="progressFill"></div>
+    </div>
+    <div class="status idle" id="status">Ready</div>
+  </div>
+  
+  <div class="log" id="log"></div>
+  
+  <script src="popup.js"></script>
+</body>
+</html>
+

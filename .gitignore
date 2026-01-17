@@ -1,0 +1,18 @@
+# Chrome Extension
+*.crx
+*.pem
+.DS_Store
+
+# Logs
+*.log
+
+# Temporary files
+*.tmp
+*.temp
+
+# Service Account Keys (DO NOT COMMIT)
+service-account-key.json
+*-service-account-key.json
+
+
+

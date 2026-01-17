@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>EGX PDF Extraction Test</title>
+  <style>
+    body { font-family: Arial, sans-serif; padding: 20px; max-width: 800px; margin: 0 auto; }
+    button { padding: 10px 20px; margin: 5px; cursor: pointer; }
+    .log { background: #f5f5f5; padding: 10px; margin: 10px 0; max-height: 400px; overflow-y: auto; font-family: monospace; font-size: 12px; }
+    .success { color: green; }
+    .error { color: red; }
+    .info { color: blue; }
+  </style>
+</head>
+<body>
+  <h1>EGX PDF Extraction Test</h1>
+  <p>This page tests the PDF extraction logic. Make sure you're on an EGX news search page, then click the buttons below.</p>
+  
+  <button onclick="testNewsLinks()">1. Test News Links</button>
+  <button onclick="testPagination()">2. Test Pagination</button>
+  <button onclick="testPDFExtraction()">3. Test PDF Extraction</button>
+  <button onclick="runAllTests()">Run All Tests</button>
+  
+  <div id="log" class="log"></div>
+  
+  <script>
+    function log(message, type = 'info') {
+      const logDiv = document.getElementById('log');
+      const entry = document.createElement('div');
+      entry.className = type;
+      entry.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+      logDiv.appendChild(entry);
+      logDiv.scrollTop = logDiv.scrollHeight;
+    }
+    
+    function extractNewsLinks() {
+      const links = [];
+      const seenUrls = new Set();
+      
+      const selectors = [
+        'a[href*="NewsDetails"]',
+        'a[href*="NewsDetail"]',
+        'a[href*="NewsDetails.aspx"]',
+        'a[href*="NewsDetail.aspx"]',
+        'table a[href*="News"]',
+        'tr a[href*="News"]',
+        'td a[href*="News"]'
+      ];
+      
+      for (const selector of selectors) {
+        try {
+          const elements = document.querySelectorAll(selector);
+          elements.forEach(el => {
+            const href = el.getAttribute('href');
+            if (href && href.includes('News')) {
+              let absoluteUrl;
+              try {
+                absoluteUrl = href.startsWith('http') 
+                  ? href 
+                  : new URL(href, window.location.origin).href;
+                
+                if (absoluteUrl.includes('News') && !seenUrls.has(absoluteUrl)) {
+                  seenUrls.add(absoluteUrl);
+                  links.push(absoluteUrl);
+                }
+              } catch (e) {
+                // Skip invalid URLs
+              }
+            }
+          });
+        } catch (e) {
+          // Continue
+        }
+      }
+      
+      // Also check table rows
+      try {
+        const tableRows = document.querySelectorAll('table tr, .gridView tr, [id*="GridView"] tr');
+        tableRows.forEach(row => {
+          const linksInRow = row.querySelectorAll('a[href*="News"]');
+          linksInRow.forEach(link => {
+            const href = link.getAttribute('href');
+            if (href) {
+              try {
+                const absoluteUrl = href.startsWith('http') 
+                  ? href 
+                  : new URL(href, window.location.origin).href;
+                if (!seenUrls.has(absoluteUrl)) {
+                  seenUrls.add(absoluteUrl);
+                  links.push(absoluteUrl);
+                }
+              } catch (e) {
+                // Skip invalid URLs
+              }
+            }
+          });
+        });
+      } catch (e) {
+        // Continue
+      }
+      
+      return links;
+    }
+    
+    function getTotalPages() {
+      let maxPage = 1;
+      const pageNumbers = new Set();
+      
+      const paginationSelectors = [
+        '.pagination a',
+        '.pager a',
+        'a[href*="Page$"]',
+        'a[href*="__doPostBack"][href*="Page$"]',
+        'table a[href*="Page$"]',
+        '.gridPager a',
+        '.AspNetPager a'
+      ];
+      
+      for (const selector of paginationSelectors) {
+        try {
+          const links = document.querySelectorAll(selector);
+          links.forEach(link => {
+            const text = link.textContent.trim();
+            const href = link.getAttribute('href') || '';
+            const onclick = link.getAttribute('onclick') || '';
+            
+            let pageNum = null;
+            
+            if (/^\d+$/.test(text)) {
+              pageNum = parseInt(text);
+            }
+            
+            if (!pageNum) {
+              const hrefMatch = href.match(/Page\$(\d+)/i) || href.match(/Page[=:](\d+)/i);
+              if (hrefMatch) {
+                pageNum = parseInt(hrefMatch[1]);
+              }
+            }
+            
+            if (!pageNum) {
+              const onclickMatch = onclick.match(/Page\$(\d+)/i) || onclick.match(/Page[=:](\d+)/i);
+              if (onclickMatch) {
+                pageNum = parseInt(onclickMatch[1]);
+              }
+            }
+            
+            if (pageNum && pageNum > 0) {
+              pageNumbers.add(pageNum);
+              if (pageNum > maxPage) maxPage = pageNum;
+            }
+          });
+        } catch (e) {
+          // Continue
+        }
+      }
+      
+      // Check for page info text
+      const pageInfoText = Array.from(document.querySelectorAll('*')).find(el => {
+        const text = el.textContent || '';
+        return /page\s+\d+\s+of\s+(\d+)/i.test(text);
+      });
+      
+      if (pageInfoText) {
+        const match = pageInfoText.textContent.match(/page\s+\d+\s+of\s+(\d+)/i);
+        if (match) {
+          maxPage = parseInt(match[1]);
+        }
+      }
+      
+      return maxPage;
+    }
+    
+    async function findPDFLinks(url) {
+      try {
+        const response = await fetch(url);
+        const html = await response.text();
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(html, 'text/html');
+        
+        const pdfLinks = [];
+        const seenUrls = new Set();
+        
+        const selectors = [
+          'a[href$=".pdf"]',
+          'a[href$=".PDF"]',
+          'a[href*=".pdf"]',
+          'a[href*=".PDF"]',
+          'iframe[src*=".pdf"]',
+          'embed[src*=".pdf"]',
+          'object[data*=".pdf"]'
+        ];
+        
+        for (const selector of selectors) {
+          const elements = doc.querySelectorAll(selector);
+          elements.forEach(el => {
+            let url = el.getAttribute('href') || el.getAttribute('src') || el.getAttribute('data');
+            if (url) {
+              try {
+                if (!url.startsWith('http')) {
+                  url = new URL(url, window.location.origin).href;
+                }
+                if (!seenUrls.has(url)) {
+                  seenUrls.add(url);
+                  pdfLinks.push(url);
+                }
+              } catch (e) {
+                // Skip invalid URLs
+              }
+            }
+          });
+        }
+        
+        // Check all links
+        const allLinks = doc.querySelectorAll('a');
+        allLinks.forEach(link => {
+          const href = link.getAttribute('href');
+          const text = link.textContent.toLowerCase();
+          
+          if (href && (href.includes('.pdf') || text.includes('pdf') || text.includes('download'))) {
+            try {
+              const absoluteUrl = href.startsWith('http') 
+                ? href 
+                : new URL(href, window.location.origin).href;
+              if (!seenUrls.has(absoluteUrl)) {
+                seenUrls.add(absoluteUrl);
+                pdfLinks.push(absoluteUrl);
+              }
+            } catch (e) {
+              // Skip invalid URLs
+            }
+          }
+        });
+        
+        return pdfLinks;
+      } catch (error) {
+        log('Error fetching page: ' + error.message, 'error');
+        return [];
+      }
+    }
+    
+    function testNewsLinks() {
+      log('Testing news link extraction...', 'info');
+      const links = extractNewsLinks();
+      log(`Found ${links.length} news links`, links.length > 0 ? 'success' : 'error');
+      if (links.length > 0) {
+        log('Sample links:', 'info');
+        links.slice(0, 3).forEach(link => log(`  - ${link}`, 'info'));
+        window.testNewsLinks = links; // Save for later use
+      }
+    }
+    
+    function testPagination() {
+      log('Testing pagination detection...', 'info');
+      const totalPages = getTotalPages();
+      log(`Found ${totalPages} page(s)`, totalPages > 1 ? 'success' : 'info');
+    }
+    
+    async function testPDFExtraction() {
+      log('Testing PDF extraction...', 'info');
+      
+      if (!window.testNewsLinks || window.testNewsLinks.length === 0) {
+        log('Please run "Test News Links" first!', 'error');
+        return;
+      }
+      
+      const testUrl = window.testNewsLinks[0];
+      log(`Testing PDF extraction from: ${testUrl}`, 'info');
+      
+      const pdfs = await findPDFLinks(testUrl);
+      
+      if (pdfs.length > 0) {
+        log(`✅ SUCCESS: Found ${pdfs.length} PDF(s)!`, 'success');
+        pdfs.forEach(pdf => log(`  PDF: ${pdf}`, 'success'));
+        
+        // Try to download the first PDF
+        const link = document.createElement('a');
+        link.href = pdfs[0];
+        link.download = pdfs[0].split('/').pop();
+        link.target = '_blank';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        log('Download link clicked!', 'success');
+      } else {
+        log('⚠️ No PDFs found in this news item. Trying another...', 'info');
+        if (window.testNewsLinks.length > 1) {
+          const pdfs2 = await findPDFLinks(window.testNewsLinks[1]);
+          if (pdfs2.length > 0) {
+            log(`✅ SUCCESS: Found ${pdfs2.length} PDF(s) in second news item!`, 'success');
+            pdfs2.forEach(pdf => log(`  PDF: ${pdf}`, 'success'));
+          } else {
+            log('No PDFs found in tested news items', 'error');
+          }
+        }
+      }
+    }
+    
+    async function runAllTests() {
+      document.getElementById('log').innerHTML = '';
+      log('=== Running All Tests ===', 'info');
+      testNewsLinks();
+      await new Promise(resolve => setTimeout(resolve, 500));
+      testPagination();
+      await new Promise(resolve => setTimeout(resolve, 500));
+      await testPDFExtraction();
+      log('=== Tests Complete ===', 'info');
+    }
+    
+    // Check if we're on EGX site
+    if (!window.location.href.includes('egx.com.eg')) {
+      log('⚠️ Warning: This page doesn\'t appear to be an EGX website. Tests may not work correctly.', 'error');
+    }
+  </script>
+</body>
+</html>
+
+
+
