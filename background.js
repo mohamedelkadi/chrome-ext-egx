@@ -6,6 +6,9 @@ importScripts('service-account-auth.js');
 // URL to record ID mapping (from API)
 const urlToRecordId = new Map(); // url -> recordId (from API)
 
+// Download tracking: downloadId -> { url, filename }
+const downloadTracking = new Map(); // downloadId -> { url, filename }
+
 // Load config helper
 async function getConfig() {
   return new Promise((resolve) => {
@@ -368,6 +371,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'downloadPDFToDir') {
     // Download PDF to egx_pdfs subdirectory
     const filename = message.filename;
+    const originalUrl = message.url || '';
     
     // Check if we received a data URL (blob) or a regular URL
     if (message.dataUrl) {
@@ -383,6 +387,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ success: false, error: chrome.runtime.lastError.message });
         } else {
           console.log(`[Background] ✅ Download started: egx_pdfs/${filename} (ID: ${downloadId})`);
+          // Track this download
+          if (originalUrl) {
+            downloadTracking.set(downloadId, { url: originalUrl, filename: filename });
+            // Send initial status update
+            sendDownloadStatusUpdate(originalUrl, 'downloading', 0);
+          }
           sendResponse({ success: true, downloadId: downloadId });
         }
       });
@@ -399,12 +409,46 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ success: false, error: chrome.runtime.lastError.message });
         } else {
           console.log(`[Background] ✅ Download started: egx_pdfs/${filename} (ID: ${downloadId})`);
+          // Track this download
+          downloadTracking.set(downloadId, { url: message.url, filename: filename });
+          // Send initial status update
+          sendDownloadStatusUpdate(message.url, 'downloading', 0);
           sendResponse({ success: true, downloadId: downloadId });
         }
       });
     } else {
       sendResponse({ success: false, error: 'No URL or data provided' });
     }
+    return true;
+  }
+  
+  if (message.type === 'getStatus') {
+    // Return current download status for all tracked downloads
+    // Check active downloads and send their status
+    downloadTracking.forEach((info, downloadId) => {
+      // Query download state
+      chrome.downloads.search({ id: downloadId }, (results) => {
+        if (results && results.length > 0) {
+          const download = results[0];
+          let status = 'downloading';
+          let progress = 0;
+          
+          if (download.state === 'complete') {
+            status = 'completed';
+            progress = 100;
+          } else if (download.state === 'interrupted') {
+            status = 'error';
+            progress = 0;
+          } else if (download.totalBytes > 0) {
+            progress = Math.round((download.bytesReceived / download.totalBytes) * 100);
+          }
+          
+          sendDownloadStatusUpdate(info.url, status, progress);
+        }
+      });
+    });
+    
+    sendResponse({ success: true });
     return true;
   }
 });
@@ -803,5 +847,66 @@ function getDriveFileName(filenameOrPath) {
   return fileName;
 }
 
+// Send download status update to download page
+function sendDownloadStatusUpdate(url, status, progress, error = null) {
+  console.log(`[Background] Sending download status update: ${url} - ${status} (${progress}%)`);
+  // Send message to extension pages (download page will listen)
+  // Use try-catch since sendMessage might fail if no listeners
+  try {
+    chrome.runtime.sendMessage({
+      type: 'EGX_EXTENSION_RESPONSE',
+      action: 'downloadStatus',
+      data: {
+        url: url,
+        status: status,
+        progress: progress,
+        error: error
+      }
+    }, (response) => {
+      if (chrome.runtime.lastError) {
+        // Ignore errors if no listeners (download page might not be open)
+        console.log('[Background] No listeners for status update (download page might not be open)');
+      }
+    });
+  } catch (e) {
+    console.error('[Background] Error sending status update:', e);
+  }
+}
+
+// Listen to Chrome download events to track completion
+chrome.downloads.onChanged.addListener((downloadDelta) => {
+  const downloadId = downloadDelta.id;
+  const tracking = downloadTracking.get(downloadId);
+  
+  if (!tracking) {
+    return; // Not one of our tracked downloads
+  }
+  
+  const url = tracking.url;
+  
+  // Check if download completed
+  if (downloadDelta.state && downloadDelta.state.current === 'complete') {
+    console.log(`[Background] ✅ Download completed: ${tracking.filename} (URL: ${url})`);
+    sendDownloadStatusUpdate(url, 'completed', 100);
+    // Clean up tracking after a delay
+    setTimeout(() => {
+      downloadTracking.delete(downloadId);
+    }, 5000);
+  }
+  
+  // Check if download failed
+  if (downloadDelta.state && downloadDelta.state.current === 'interrupted') {
+    const error = downloadDelta.error ? downloadDelta.error.current : 'Download interrupted';
+    console.error(`[Background] ❌ Download failed: ${tracking.filename} - ${error}`);
+    sendDownloadStatusUpdate(url, 'error', 0, error);
+    downloadTracking.delete(downloadId);
+  }
+  
+  // Update progress if available
+  if (downloadDelta.bytesReceived && downloadDelta.totalBytes) {
+    const progress = Math.round((downloadDelta.bytesReceived.current / downloadDelta.totalBytes.current) * 100);
+    sendDownloadStatusUpdate(url, 'downloading', progress);
+  }
+});
 
 

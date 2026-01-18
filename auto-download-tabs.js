@@ -34,6 +34,7 @@
             chrome.runtime.sendMessage({
               type: 'downloadPDFToDir',
               dataUrl: dataUrl,
+              url: window.location.href, // Include the original URL for tracking
               filename: originalFilename
             }, (response) => {
               if (response && response.success) {
