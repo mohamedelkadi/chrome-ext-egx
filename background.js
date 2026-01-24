@@ -9,6 +9,33 @@ const urlToRecordId = new Map(); // url -> recordId (from API)
 // Download tracking: downloadId -> { url, filename }
 const downloadTracking = new Map(); // downloadId -> { url, filename }
 
+// Completed downloads tracking: url -> { status: 'completed', progress: 100 }
+const completedDownloads = new Map(); // url -> { status, progress, error }
+
+// Normalize URL for matching (removes protocol to handle http/https mismatch)
+function normalizeUrlForMatching(url) {
+  if (!url) return url;
+  // Remove http:// or https:// prefix for matching
+  return url.replace(/^https?:\/\//i, '');
+}
+
+// Find completed download by URL (handles http/https mismatch)
+function findCompletedDownload(url) {
+  if (!url) return null;
+  const normalized = normalizeUrlForMatching(url);
+  // Try exact match first
+  if (completedDownloads.has(url)) {
+    return { key: url, value: completedDownloads.get(url) };
+  }
+  // Try normalized match
+  for (const [key, value] of completedDownloads.entries()) {
+    if (normalizeUrlForMatching(key) === normalized) {
+      return { key: key, value: value };
+    }
+  }
+  return null;
+}
+
 // Load config helper
 async function getConfig() {
   return new Promise((resolve) => {
@@ -389,6 +416,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           console.log(`[Background] ✅ Download started: egx_pdfs/${filename} (ID: ${downloadId})`);
           // Track this download
           if (originalUrl) {
+            // Clear any previous completed status for this URL (in case of re-download) - handle protocol mismatch
+            const existing = findCompletedDownload(originalUrl);
+            if (existing) {
+              completedDownloads.delete(existing.key);
+            } else {
+              completedDownloads.delete(originalUrl);
+            }
             downloadTracking.set(downloadId, { url: originalUrl, filename: filename });
             // Send initial status update
             sendDownloadStatusUpdate(originalUrl, 'downloading', 0);
@@ -410,6 +444,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         } else {
           console.log(`[Background] ✅ Download started: egx_pdfs/${filename} (ID: ${downloadId})`);
           // Track this download
+          // Clear any previous completed status for this URL (in case of re-download) - handle protocol mismatch
+          const existing = findCompletedDownload(message.url);
+          if (existing) {
+            completedDownloads.delete(existing.key);
+          } else {
+            completedDownloads.delete(message.url);
+          }
           downloadTracking.set(downloadId, { url: message.url, filename: filename });
           // Send initial status update
           sendDownloadStatusUpdate(message.url, 'downloading', 0);
@@ -432,20 +473,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const download = results[0];
           let status = 'downloading';
           let progress = 0;
+          let error = null;
           
           if (download.state === 'complete') {
             status = 'completed';
             progress = 100;
+            // Store in completed downloads
+            completedDownloads.set(info.url, { status, progress, error });
           } else if (download.state === 'interrupted') {
             status = 'error';
             progress = 0;
+            error = download.error ? download.error.current : 'Download interrupted';
+            // Store in completed downloads
+            completedDownloads.set(info.url, { status, progress, error });
           } else if (download.totalBytes > 0) {
             progress = Math.round((download.bytesReceived / download.totalBytes) * 100);
           }
           
-          sendDownloadStatusUpdate(info.url, status, progress);
+          sendDownloadStatusUpdate(info.url, status, progress, error);
         }
       });
+    });
+    
+    // Also send status for completed downloads (in case page missed the initial update)
+    completedDownloads.forEach((statusInfo, url) => {
+      sendDownloadStatusUpdate(url, statusInfo.status, statusInfo.progress, statusInfo.error);
     });
     
     sendResponse({ success: true });
@@ -853,7 +905,7 @@ function sendDownloadStatusUpdate(url, status, progress, error = null) {
   // Send message to extension pages (download page will listen)
   // Use try-catch since sendMessage might fail if no listeners
   try {
-    chrome.runtime.sendMessage({
+    const messagePayload = {
       type: 'EGX_EXTENSION_RESPONSE',
       action: 'downloadStatus',
       data: {
@@ -862,7 +914,8 @@ function sendDownloadStatusUpdate(url, status, progress, error = null) {
         progress: progress,
         error: error
       }
-    }, (response) => {
+    };
+    chrome.runtime.sendMessage(messagePayload, (response) => {
       if (chrome.runtime.lastError) {
         // Ignore errors if no listeners (download page might not be open)
         console.log('[Background] No listeners for status update (download page might not be open)');
@@ -887,8 +940,18 @@ chrome.downloads.onChanged.addListener((downloadDelta) => {
   // Check if download completed
   if (downloadDelta.state && downloadDelta.state.current === 'complete') {
     console.log(`[Background] ✅ Download completed: ${tracking.filename} (URL: ${url})`);
+    // Store completed status permanently - check if there's an existing entry with different protocol
+    const existing = findCompletedDownload(url);
+    if (existing) {
+      // Update existing entry
+      completedDownloads.set(existing.key, { status: 'completed', progress: 100, error: null });
+    } else {
+      // Store new entry
+      completedDownloads.set(url, { status: 'completed', progress: 100, error: null });
+    }
+    // Send status update with the original URL from tracking (might be different protocol)
     sendDownloadStatusUpdate(url, 'completed', 100);
-    // Clean up tracking after a delay
+    // Clean up active tracking after a delay, but keep in completedDownloads
     setTimeout(() => {
       downloadTracking.delete(downloadId);
     }, 5000);
@@ -898,6 +961,15 @@ chrome.downloads.onChanged.addListener((downloadDelta) => {
   if (downloadDelta.state && downloadDelta.state.current === 'interrupted') {
     const error = downloadDelta.error ? downloadDelta.error.current : 'Download interrupted';
     console.error(`[Background] ❌ Download failed: ${tracking.filename} - ${error}`);
+    // Store error status - check if there's an existing entry with different protocol
+    const existing = findCompletedDownload(url);
+    if (existing) {
+      // Update existing entry
+      completedDownloads.set(existing.key, { status: 'error', progress: 0, error: error });
+    } else {
+      // Store new entry
+      completedDownloads.set(url, { status: 'error', progress: 0, error: error });
+    }
     sendDownloadStatusUpdate(url, 'error', 0, error);
     downloadTracking.delete(downloadId);
   }

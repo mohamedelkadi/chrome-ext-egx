@@ -4,6 +4,30 @@
 let pdfUrls = [];
 let pdfStatus = {}; // Track status of each PDF
 
+// Normalize URL for matching (removes protocol to handle http/https mismatch)
+function normalizeUrlForMatching(url) {
+  if (!url) return url;
+  // Remove http:// or https:// prefix for matching
+  return url.replace(/^https?:\/\//i, '');
+}
+
+// Find status entry by URL (handles http/https mismatch)
+function findStatusByUrl(url) {
+  if (!url) return null;
+  const normalized = normalizeUrlForMatching(url);
+  // Try exact match first
+  if (pdfStatus[url]) {
+    return { key: url, status: pdfStatus[url] };
+  }
+  // Try normalized match
+  for (const key in pdfStatus) {
+    if (normalizeUrlForMatching(key) === normalized) {
+      return { key: key, status: pdfStatus[key] };
+    }
+  }
+  return null;
+}
+
 // Initialize
 document.addEventListener('DOMContentLoaded', () => {
   setupEventListeners();
@@ -299,8 +323,12 @@ function handleTabsOpened(data, error) {
 
 function handleDownloadStatus(data) {
   if (data && data.url) {
-    const status = pdfStatus[data.url];
-    if (status) {
+    // Use normalized URL matching to handle http/https mismatch
+    const statusEntry = findStatusByUrl(data.url);
+    if (statusEntry) {
+      const status = statusEntry.status;
+      const statusKey = statusEntry.key;
+      const statusBefore = JSON.parse(JSON.stringify(status));
       status.status = data.status;
       status.downloaded = data.status === 'completed';
       status.progress = data.progress || 0;
@@ -312,7 +340,9 @@ function handleDownloadStatus(data) {
       // Enable upload button if any PDFs are downloaded
       const hasDownloaded = Object.values(pdfStatus).some(s => s.downloaded);
       document.getElementById('uploadAllBtn').disabled = !hasDownloaded;
+    } else {
     }
+  } else {
   }
 }
 
