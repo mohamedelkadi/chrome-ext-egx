@@ -12,6 +12,9 @@ const downloadTracking = new Map(); // downloadId -> { url, filename }
 // Completed downloads tracking: url -> { status: 'completed', progress: 100 }
 const completedDownloads = new Map(); // url -> { status, progress, error }
 
+// PDF data URLs storage: url -> dataUrl (for uploads without re-fetching)
+const pdfDataUrls = new Map(); // url -> dataUrl
+
 // Normalize URL for matching (removes protocol to handle http/https mismatch)
 function normalizeUrlForMatching(url) {
   if (!url) return url;
@@ -29,6 +32,23 @@ function findCompletedDownload(url) {
   }
   // Try normalized match
   for (const [key, value] of completedDownloads.entries()) {
+    if (normalizeUrlForMatching(key) === normalized) {
+      return { key: key, value: value };
+    }
+  }
+  return null;
+}
+
+// Find data URL by URL (handles http/https mismatch)
+function findDataUrlByUrl(url) {
+  if (!url) return null;
+  const normalized = normalizeUrlForMatching(url);
+  // Try exact match first
+  if (pdfDataUrls.has(url)) {
+    return { key: url, value: pdfDataUrls.get(url) };
+  }
+  // Try normalized match
+  for (const [key, value] of pdfDataUrls.entries()) {
     if (normalizeUrlForMatching(key) === normalized) {
       return { key: key, value: value };
     }
@@ -243,6 +263,46 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   
+  if (message.type === 'openBatchTabs') {
+    // Open PDF URLs in tabs (for batch processing)
+    const urls = message.urls || [];
+    
+    getConfig().then(config => {
+      const delay = config.downloadDelay || 3000;
+      
+      urls.forEach((url, index) => {
+        setTimeout(() => {
+          chrome.tabs.create({
+            url: url,
+            active: false
+          });
+        }, index * delay);
+      });
+    });
+    
+    sendResponse({ success: true, count: urls.length });
+    return true;
+  }
+  
+  if (message.type === 'openSingleTab') {
+    // Open a single PDF URL in a tab (for sequential processing with rate limiting)
+    const url = message.url;
+    
+    if (!url) {
+      sendResponse({ success: false, error: 'No URL provided' });
+      return true;
+    }
+    
+    chrome.tabs.create({
+      url: url,
+      active: false
+    }, (tab) => {
+      sendResponse({ success: true, tabId: tab.id });
+    });
+    
+    return true;
+  }
+  
   if (message.type === 'getDriveToken') {
     // Get Drive access token for content scripts
     getDriveToken().then(result => {
@@ -269,7 +329,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     Promise.all(urls.map(url => {
       // Extract filename from URL for upload
       const filename = getFileNameFromUrlForDrive(url);
-      return handleUpload(url, filename);
+      return handleUpload(url, filename).then(result => {
+        // Send status update for each upload
+        sendUploadStatusUpdate(url, result.success ? 'uploaded' : 'error', result.success ? 100 : 0, result.error);
+        return { url, ...result };
+      });
     })).then(results => {
       sendResponse({ success: true, results: results });
     });
@@ -423,7 +487,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             } else {
               completedDownloads.delete(originalUrl);
             }
-            downloadTracking.set(downloadId, { url: originalUrl, filename: filename });
+            downloadTracking.set(downloadId, { url: originalUrl, filename: filename, dataUrl: message.dataUrl });
             // Send initial status update
             sendDownloadStatusUpdate(originalUrl, 'downloading', 0);
           }
@@ -451,7 +515,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           } else {
             completedDownloads.delete(message.url);
           }
-          downloadTracking.set(downloadId, { url: message.url, filename: filename });
+          downloadTracking.set(downloadId, { url: message.url, filename: filename, dataUrl: null });
           // Send initial status update
           sendDownloadStatusUpdate(message.url, 'downloading', 0);
           sendResponse({ success: true, downloadId: downloadId });
@@ -510,8 +574,15 @@ async function handleUpload(url, filename) {
   try {
     const config = await getConfig();
     
-    // Upload to Google Drive
-    const uploadResult = await uploadToDrive(url, filename, config);
+    // Try to get stored data URL (handles http/https mismatch)
+    let storedDataUrl = null;
+    const dataUrlEntry = findDataUrlByUrl(url);
+    if (dataUrlEntry) {
+      storedDataUrl = dataUrlEntry.value;
+    }
+    
+    // Upload to Google Drive (pass data URL if available)
+    const uploadResult = await uploadToDrive(url, filename, config, storedDataUrl);
     
     // If upload successful, update API record
     if (uploadResult.success && uploadResult.webViewLink) {
@@ -602,7 +673,20 @@ function extractFolderId(folderIdOrUrl) {
   return folderIdOrUrl.trim();
 }
 
-async function uploadToDrive(sourceUrl, filename, config) {
+// Convert data URL to Blob
+function dataURLtoBlob(dataURL) {
+  const arr = dataURL.split(',');
+  const mime = arr[0].match(/:(.*?);/)[1];
+  const bstr = atob(arr[1]);
+  let n = bstr.length;
+  const u8arr = new Uint8Array(n);
+  while(n--) {
+    u8arr[n] = bstr.charCodeAt(n);
+  }
+  return new Blob([u8arr], {type: mime});
+}
+
+async function uploadToDrive(sourceUrl, filename, config, dataUrl = null) {
   const retryAttempts = config.uploadRetryAttempts || 3;
   const retryDelay = config.uploadRetryDelay || 5000;
   const folderIdInput = config.driveFolderId || '';
@@ -671,13 +755,19 @@ async function uploadToDrive(sourceUrl, filename, config) {
   
   while (attempt < retryAttempts) {
     try {
-      // Fetch file from source URL
-      const fileResponse = await fetch(sourceUrl);
-      if (!fileResponse.ok) {
-        throw new Error(`Failed to fetch file: HTTP ${fileResponse.status}`);
+      // Use stored data URL if available (bypasses bot protection), otherwise fetch from URL
+      let blob;
+      if (dataUrl) {
+        // Use stored data URL (bypasses bot protection)
+        blob = dataURLtoBlob(dataUrl);
+      } else {
+        // Fallback: fetch from URL (for cases where data URL wasn't stored)
+        const fileResponse = await fetch(sourceUrl);
+        if (!fileResponse.ok) {
+          throw new Error(`Failed to fetch file: HTTP ${fileResponse.status}`);
+        }
+        blob = await fileResponse.blob();
       }
-      
-      const blob = await fileResponse.blob();
       const contentType = blob.type || 'application/pdf';
       
       // CRITICAL: Always extract filename from source URL first (source of truth)
@@ -926,6 +1016,29 @@ function sendDownloadStatusUpdate(url, status, progress, error = null) {
   }
 }
 
+// Send upload status update to download page
+function sendUploadStatusUpdate(url, status, progress, error = null) {
+  console.log(`[Background] Sending upload status update: ${url} - ${status} (${progress}%)`);
+  try {
+    chrome.runtime.sendMessage({
+      type: 'EGX_EXTENSION_RESPONSE',
+      action: 'uploadStatus',
+      data: {
+        url: url,
+        status: status,
+        progress: progress,
+        error: error
+      }
+    }, (response) => {
+      if (chrome.runtime.lastError) {
+        console.log('[Background] No listeners for upload status update (download page might not be open)');
+      }
+    });
+  } catch (e) {
+    console.error('[Background] Error sending upload status update:', e);
+  }
+}
+
 // Listen to Chrome download events to track completion
 chrome.downloads.onChanged.addListener((downloadDelta) => {
   const downloadId = downloadDelta.id;
@@ -940,6 +1053,20 @@ chrome.downloads.onChanged.addListener((downloadDelta) => {
   // Check if download completed
   if (downloadDelta.state && downloadDelta.state.current === 'complete') {
     console.log(`[Background] ✅ Download completed: ${tracking.filename} (URL: ${url})`);
+    
+    // Store data URL if available (for uploads without re-fetching)
+    if (tracking.dataUrl) {
+      // Check if there's an existing entry with different protocol
+      const existingDataUrl = findDataUrlByUrl(url);
+      if (existingDataUrl) {
+        // Update existing entry
+        pdfDataUrls.set(existingDataUrl.key, tracking.dataUrl);
+      } else {
+        // Store new entry
+        pdfDataUrls.set(url, tracking.dataUrl);
+      }
+    }
+    
     // Store completed status permanently - check if there's an existing entry with different protocol
     const existing = findCompletedDownload(url);
     if (existing) {
