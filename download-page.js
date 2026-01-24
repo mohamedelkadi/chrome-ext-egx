@@ -4,6 +4,17 @@
 let pdfUrls = [];
 let pdfStatus = {}; // Track status of each PDF
 
+// Batch processing state
+let processState = {
+  isProcessing: false,
+  isPaused: false,
+  isStopped: false,
+  currentIndex: 0,
+  totalPDFs: 0,
+  activeTabs: [], // Track active tab IDs for rate limiting
+  batchSize: 3
+};
+
 // Normalize URL for matching (removes protocol to handle http/https mismatch)
 function normalizeUrlForMatching(url) {
   if (!url) return url;
@@ -37,8 +48,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
 function setupEventListeners() {
   document.getElementById('fetchUrlsBtn').addEventListener('click', fetchUrls);
-  document.getElementById('openAllTabsBtn').addEventListener('click', openAllInTabs);
-  document.getElementById('uploadAllBtn').addEventListener('click', uploadAll);
+  document.getElementById('processAllBtn').addEventListener('click', processAll);
+  document.getElementById('pauseBtn').addEventListener('click', togglePause);
+  document.getElementById('stopBtn').addEventListener('click', stopProcessing);
+  document.getElementById('batchSize').addEventListener('change', (e) => {
+    processState.batchSize = parseInt(e.target.value) || 3;
+  });
   
   // Listen for messages from background script
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -55,27 +70,38 @@ function setupEventListeners() {
 }
 
 // Communication with background script
-function sendToBackground(message) {
+function sendToBackground(message, callback) {
   console.log('[Download Page] Sending message:', message.type);
   chrome.runtime.sendMessage(message, (response) => {
     if (chrome.runtime.lastError) {
       console.error('[Download Page] Extension error:', chrome.runtime.lastError);
-      handleMessage({
-        data: {
-          type: 'EGX_EXTENSION_RESPONSE',
-          action: message.type,
-          error: chrome.runtime.lastError.message
-        }
-      });
+      const errorResponse = {
+        type: 'EGX_EXTENSION_RESPONSE',
+        action: message.type,
+        error: chrome.runtime.lastError.message
+      };
+      // Call callback if provided
+      if (callback) {
+        callback({ success: false, error: chrome.runtime.lastError.message });
+      } else {
+        // Use message handler pattern for backward compatibility
+        handleMessage({ data: errorResponse });
+      }
     } else {
       console.log('[Download Page] Received response:', response);
-      handleMessage({
-        data: {
-          type: 'EGX_EXTENSION_RESPONSE',
-          action: message.type,
-          data: response
-        }
-      });
+      // Call callback if provided
+      if (callback) {
+        callback(response);
+      } else {
+        // Use message handler pattern for backward compatibility
+        handleMessage({
+          data: {
+            type: 'EGX_EXTENSION_RESPONSE',
+            action: message.type,
+            data: response
+          }
+        });
+      }
     }
   });
 }
@@ -152,7 +178,6 @@ function handleUrlsFetched(data, error) {
     
     renderPDFList();
     updateStatusBar();
-    document.getElementById('openAllTabsBtn').disabled = false;
   } else if (data && !data.success) {
     console.error('[Download Page] Fetch failed:', data.error);
     showError(data.error || 'Failed to fetch URLs from endpoint');
@@ -283,42 +308,192 @@ function handleUploadPDFResponse(data, error) {
   }
 }
 
-function openAllInTabs() {
+async function processAll() {
   if (pdfUrls.length === 0) return;
   
-  document.getElementById('openAllTabsBtn').disabled = true;
+  // Get batch size from input (used as rate limiter for concurrent tabs)
+  processState.batchSize = parseInt(document.getElementById('batchSize').value) || 3;
   
-  sendToBackground({
-    type: 'openAllTabs',
-    urls: pdfUrls
-  });
-}
-
-function uploadAll() {
-  const toUpload = pdfUrls.filter(url => {
-    const status = pdfStatus[url];
-    return status && status.downloaded && !status.uploaded;
+  // Find PDFs that need processing (download or upload)
+  const toProcess = pdfUrls.filter(url => {
+    const statusEntry = findStatusByUrl(url);
+    if (!statusEntry) return true; // Needs download
+    const status = statusEntry.status;
+    return !status.downloaded || (status.downloaded && !status.uploaded);
   });
   
-  if (toUpload.length === 0) {
-    alert('No PDFs available for upload');
+  if (toProcess.length === 0) {
+    alert('All PDFs are already downloaded and uploaded!');
     return;
   }
   
-  sendToBackground({
-    type: 'uploadAllPDFs',
-    urls: toUpload
+  // Initialize state
+  processState.isProcessing = true;
+  processState.isPaused = false;
+  processState.isStopped = false;
+  processState.currentIndex = 0;
+  processState.totalPDFs = toProcess.length;
+  processState.activeTabs = [];
+  
+  // Show process controls
+  document.getElementById('processControls').style.display = 'flex';
+  document.getElementById('processAllBtn').disabled = true;
+  
+  // Start processing
+  await processSequentially(toProcess);
+}
+
+async function processSequentially(pdfList) {
+  for (let i = 0; i < pdfList.length; i++) {
+    if (processState.isStopped) break;
+    
+    // Wait if paused
+    while (processState.isPaused && !processState.isStopped) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    
+    if (processState.isStopped) break;
+    
+    const url = pdfList[i];
+    processState.currentIndex = i + 1;
+    const remaining = pdfList.length - processState.currentIndex;
+    
+    // Check current status
+    const statusEntry = findStatusByUrl(url);
+    const needsDownload = !statusEntry || !statusEntry.status.downloaded;
+    const needsUpload = statusEntry && statusEntry.status.downloaded && !statusEntry.status.uploaded;
+    
+    // Download if needed
+    if (needsDownload) {
+      updateProcessStatus(`Processing ${processState.currentIndex}/${processState.totalPDFs}: Downloading... (${remaining} remaining)`);
+      
+      // Wait if we're at the tab limit (rate limiting)
+      await waitForTabSlot();
+      
+      if (processState.isStopped) break;
+      
+      // Open tab for this PDF (triggers auto-download)
+      await openSingleTab(url);
+      
+      // Wait for download to complete
+      await waitForDownloadsToComplete([url]);
+    }
+    
+    // Upload if needed (and download completed)
+    if (!processState.isStopped) {
+      const currentStatus = findStatusByUrl(url);
+      if (currentStatus && currentStatus.status.downloaded && !currentStatus.status.uploaded) {
+        updateProcessStatus(`Processing ${processState.currentIndex}/${processState.totalPDFs}: Uploading... (${remaining} remaining)`);
+        
+        // Upload single PDF
+        await uploadSingleFile(url);
+        
+        // Wait for upload to complete
+        await waitForUploadsToComplete([url]);
+      }
+    }
+  }
+  
+  // Cleanup
+  if (!processState.isStopped) {
+    updateProcessStatus('All done!');
+    setTimeout(() => finishProcessing(), 2000);
+  } else {
+    finishProcessing();
+  }
+}
+
+// Wait until we have a slot available (respecting batchSize limit)
+async function waitForTabSlot() {
+  while (processState.activeTabs.length >= processState.batchSize && !processState.isStopped) {
+    // Clean up closed tabs
+    await cleanupClosedTabs();
+    if (processState.activeTabs.length < processState.batchSize) break;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+}
+
+// Clean up closed tabs from activeTabs array
+async function cleanupClosedTabs() {
+  const validTabs = [];
+  const checkPromises = processState.activeTabs.map(tabId => {
+    return new Promise((resolve) => {
+      chrome.tabs.get(tabId, (tab) => {
+        if (chrome.runtime.lastError) {
+          // Tab was closed or doesn't exist
+          resolve(null);
+        } else {
+          resolve(tabId);
+        }
+      });
+    });
+  });
+  
+  const results = await Promise.all(checkPromises);
+  processState.activeTabs = results.filter(id => id !== null);
+}
+
+// Open a single tab and track it
+async function openSingleTab(url) {
+  return new Promise((resolve) => {
+    sendToBackground({
+      type: 'openSingleTab',
+      url: url
+    }, (response) => {
+      if (response && response.tabId) {
+        processState.activeTabs.push(response.tabId);
+      }
+      resolve(response);
+    });
   });
 }
 
-function handleTabsOpened(data, error) {
-  if (error) {
-    showError(error);
-    return;
+// Upload a single PDF file
+async function uploadSingleFile(url) {
+  // Update status to uploading
+  const statusEntry = findStatusByUrl(url);
+  if (statusEntry) {
+    statusEntry.status.status = 'uploading';
+    statusEntry.status.progress = 0;
   }
+  renderPDFList();
   
-  // Re-enable the button after opening tabs
-  document.getElementById('openAllTabsBtn').disabled = false;
+  return new Promise((resolve) => {
+    sendToBackground({
+      type: 'uploadPDF',
+      url: url,
+      filename: getFileNameFromUrl(url)
+    }, (response) => {
+      // Update status based on result
+      const statusEntry = findStatusByUrl(url);
+      if (statusEntry) {
+        if (response && response.success) {
+          statusEntry.status.status = 'uploaded';
+          statusEntry.status.uploaded = true;
+          statusEntry.status.progress = 100;
+        } else {
+          statusEntry.status.status = 'error';
+          statusEntry.status.error = response?.error || 'Upload failed';
+        }
+      }
+      renderPDFList();
+      updateStatusBar();
+      resolve(response);
+    });
+  });
+}
+
+// Helper to get filename from URL
+function getFileNameFromUrl(url) {
+  try {
+    const urlObj = new URL(url);
+    const pathname = urlObj.pathname;
+    let fileName = pathname.split('/').pop() || 'document.pdf';
+    fileName = decodeURIComponent(fileName);
+    return fileName;
+  } catch (e) {
+    return 'document.pdf';
+  }
 }
 
 function handleDownloadStatus(data) {
@@ -336,10 +511,6 @@ function handleDownloadStatus(data) {
       
       renderPDFList();
       updateStatusBar();
-      
-      // Enable upload button if any PDFs are downloaded
-      const hasDownloaded = Object.values(pdfStatus).some(s => s.downloaded);
-      document.getElementById('uploadAllBtn').disabled = !hasDownloaded;
     } else {
     }
   } else {
@@ -348,8 +519,10 @@ function handleDownloadStatus(data) {
 
 function handleUploadStatus(data) {
   if (data && data.url) {
-    const status = pdfStatus[data.url];
-    if (status) {
+    // Use normalized URL matching to handle http/https mismatch
+    const statusEntry = findStatusByUrl(data.url);
+    if (statusEntry) {
+      const status = statusEntry.status;
       status.status = data.status;
       status.uploaded = data.status === 'uploaded';
       status.progress = data.progress || 0;
@@ -365,6 +538,138 @@ function requestStatusUpdate() {
   sendToBackground({
     type: 'getStatus'
   });
+}
+
+// Batch processing helper functions
+async function openBatchTabs(urls) {
+  return new Promise((resolve) => {
+    sendToBackground({
+      type: 'openBatchTabs',
+      urls: urls
+    }, (response) => {
+      resolve(response);
+    });
+  });
+}
+
+async function waitForDownloadsToComplete(urls, timeout = 60000) {
+  const startTime = Date.now();
+  while (Date.now() - startTime < timeout) {
+    if (processState.isStopped) break;
+    
+    // Clean up closed tabs periodically
+    await cleanupClosedTabs();
+    
+    const allComplete = urls.every(url => {
+      const statusEntry = findStatusByUrl(url);
+      return statusEntry && statusEntry.status.downloaded;
+    });
+    
+    if (allComplete) {
+      // Remove completed tabs from tracking
+      urls.forEach(() => {
+        if (processState.activeTabs.length > 0) {
+          processState.activeTabs.shift(); // Remove first tab (FIFO)
+        }
+      });
+      return;
+    }
+    
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+}
+
+async function waitForUploadsToComplete(urls, timeout = 120000) {
+  const startTime = Date.now();
+  while (Date.now() - startTime < timeout) {
+    if (processState.isStopped) break;
+    
+    const allComplete = urls.every(url => {
+      const statusEntry = findStatusByUrl(url);
+      return statusEntry && (statusEntry.status.uploaded || statusEntry.status.error);
+    });
+    
+    if (allComplete) return;
+    
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+}
+
+async function uploadBatchFiles(urls) {
+  // Update status to uploading for all URLs in batch
+  urls.forEach(url => {
+    const statusEntry = findStatusByUrl(url);
+    if (statusEntry) {
+      statusEntry.status.status = 'uploading';
+      statusEntry.status.progress = 0;
+    }
+  });
+  renderPDFList();
+  
+  return new Promise((resolve) => {
+    sendToBackground({
+      type: 'uploadAllPDFs',
+      urls: urls
+    }, (response) => {
+      // Update status based on results
+      if (response && response.results) {
+        response.results.forEach((result, index) => {
+          const url = urls[index];
+          const statusEntry = findStatusByUrl(url);
+          if (statusEntry) {
+            if (result.success) {
+              statusEntry.status.status = 'uploaded';
+              statusEntry.status.uploaded = true;
+              statusEntry.status.progress = 100;
+            } else {
+              statusEntry.status.status = 'error';
+              statusEntry.status.error = result.error || 'Upload failed';
+            }
+          }
+        });
+        renderPDFList();
+        updateStatusBar();
+      }
+      resolve(response);
+    });
+  });
+}
+
+function togglePause() {
+  processState.isPaused = !processState.isPaused;
+  const btn = document.getElementById('pauseBtn');
+  if (processState.isPaused) {
+    btn.innerHTML = '<span>▶️</span> Resume';
+    const remaining = processState.pendingDownloads.length + processState.pendingUploads.length;
+    updateProcessStatus(`Paused... (${remaining} remaining)`);
+  } else {
+    btn.innerHTML = '<span>⏸️</span> Pause';
+    const remaining = processState.pendingDownloads.length + processState.pendingUploads.length;
+    updateProcessStatus(`Processing... (${remaining} remaining)`);
+  }
+}
+
+function stopProcessing() {
+  processState.isStopped = true;
+  processState.isPaused = false;
+  finishProcessing();
+}
+
+function finishProcessing() {
+  processState.isProcessing = false;
+  processState.isPaused = false;
+  processState.isStopped = false;
+  processState.currentIndex = 0;
+  processState.totalPDFs = 0;
+  processState.activeTabs = [];
+  
+  document.getElementById('processControls').style.display = 'none';
+  document.getElementById('processAllBtn').disabled = false;
+  updateProcessStatus('');
+}
+
+function updateProcessStatus(message) {
+  document.getElementById('processStatus').textContent = message;
 }
 
 function updateStatusBar() {
