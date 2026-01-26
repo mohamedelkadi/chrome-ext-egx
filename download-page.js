@@ -3,6 +3,9 @@
 
 let pdfUrls = [];
 let pdfStatus = {}; // Track status of each PDF
+let allPdfUrls = []; // Store all PDFs (before filtering)
+let newsTypes = []; // Store news types for filter dropdown
+let currentFilters = { newsType: '', status: '' }; // Current filter values
 
 // Batch processing state
 let processState = {
@@ -42,6 +45,10 @@ function findStatusByUrl(url) {
 // Initialize
 document.addEventListener('DOMContentLoaded', () => {
   setupEventListeners();
+  // Fetch news types on load (with small delay to ensure DOM is ready)
+  setTimeout(() => {
+    fetchNewsTypes();
+  }, 100);
   // Auto-fetch URLs on load
   fetchUrls();
 });
@@ -51,6 +58,7 @@ function setupEventListeners() {
   document.getElementById('processAllBtn').addEventListener('click', processAll);
   document.getElementById('pauseBtn').addEventListener('click', togglePause);
   document.getElementById('stopBtn').addEventListener('click', stopProcessing);
+  document.getElementById('applyFiltersBtn').addEventListener('click', applyFilters);
   document.getElementById('batchSize').addEventListener('change', (e) => {
     processState.batchSize = parseInt(e.target.value) || 3;
   });
@@ -145,8 +153,77 @@ async function fetchUrls() {
   errorMsg.style.display = 'none';
   document.getElementById('pdfList').innerHTML = '';
   
+  // Get current filter values
+  const newsTypeFilter = document.getElementById('newsTypeFilter').value;
+  const statusFilter = document.getElementById('statusFilter').value;
+  
   sendToBackground({
-    type: 'fetchUrlsFromEndpoint'
+    type: 'fetchUrlsFromEndpoint',
+    newsSectorId: newsTypeFilter || null,
+    status: statusFilter || null
+  });
+}
+
+async function fetchNewsTypes() {
+  return new Promise((resolve) => {
+    console.log('[Download Page] Fetching news types...');
+    sendToBackground({
+      type: 'fetchNewsTypes'
+    }, (response) => {
+      console.log('[Download Page] fetchNewsTypes response:', response);
+      if (response && response.success) {
+        // Handle different response formats
+        let typesArray = response.newsTypes;
+        
+        // If response.newsTypes is not an array, check if it's an object with items
+        if (!Array.isArray(typesArray)) {
+          if (typesArray && Array.isArray(typesArray.items)) {
+            typesArray = typesArray.items;
+          } else if (typesArray && Array.isArray(typesArray.data)) {
+            typesArray = typesArray.data;
+          } else {
+            console.error('[Download Page] Unexpected news types format:', typesArray);
+            resolve(response);
+            return;
+          }
+        }
+        
+        if (typesArray && typesArray.length > 0) {
+          newsTypes = typesArray;
+          // Populate dropdown
+          const dropdown = document.getElementById('newsTypeFilter');
+          if (!dropdown) {
+            console.error('[Download Page] newsTypeFilter dropdown not found!');
+            resolve(response);
+            return;
+          }
+          
+          // Clear existing options except "All"
+          dropdown.innerHTML = '<option value="">All</option>';
+          
+          // Sort by code for better UX
+          const sorted = newsTypes.sort((a, b) => {
+            const codeA = parseInt(a.news_type_code) || 0;
+            const codeB = parseInt(b.news_type_code) || 0;
+            return codeA - codeB;
+          });
+          
+          sorted.forEach(type => {
+            const option = document.createElement('option');
+            option.value = type.news_type_code;
+            const displayName = type.news_type_en_name || type.name || `Type ${type.news_type_code}`;
+            option.textContent = `${type.news_type_code} - ${displayName}`;
+            dropdown.appendChild(option);
+          });
+          console.log(`[Download Page] ✅ Loaded ${newsTypes.length} news types into dropdown`);
+        } else {
+          console.warn('[Download Page] No news types found in response');
+        }
+      } else {
+        console.error('[Download Page] Failed to fetch news types:', response?.error || 'Unknown error');
+      }
+      resolve(response);
+    });
   });
 }
 
@@ -161,12 +238,38 @@ function handleUrlsFetched(data, error) {
     return;
   }
   
-  if (data && data.success && data.urls && Array.isArray(data.urls)) {
-    console.log(`[Download Page] Successfully fetched ${data.urls.length} URLs`);
+  if (data && data.success && data.urlsWithIds && Array.isArray(data.urlsWithIds)) {
+    console.log(`[Download Page] Successfully fetched ${data.urlsWithIds.length} URLs`);
+    
+    // Store all PDFs (before filtering)
+    allPdfUrls = data.urlsWithIds.map(item => item.url);
+    pdfStatus = {};
+    
+    // Initialize status for each PDF with metadata
+    data.urlsWithIds.forEach(item => {
+      pdfStatus[item.url] = {
+        status: 'pending',
+        downloaded: false,
+        uploaded: false,
+        error: null,
+        newsSectorId: item.newsSectorId,
+        recordId: item.recordId,
+        apiStatus: item.apiStatus || 'pending',
+        scrappedPdfFileUrl: item.scrappedPdfFileUrl || null
+      };
+    });
+    
+    // Store all PDFs and render (no need to call applyFilters since fetchUrls already uses current filter values)
+    pdfUrls = allPdfUrls;
+    renderPDFList();
+    updateStatusBar();
+  } else if (data && data.success && data.urls && Array.isArray(data.urls)) {
+    // Fallback for old format
+    console.log(`[Download Page] Successfully fetched ${data.urls.length} URLs (old format)`);
+    allPdfUrls = data.urls;
     pdfUrls = data.urls;
     pdfStatus = {};
     
-    // Initialize status for each PDF
     pdfUrls.forEach(url => {
       pdfStatus[url] = {
         status: 'pending',
@@ -214,6 +317,7 @@ function renderPDFList() {
         </div>
       </div>
       <div class="pdf-url">${escapedUrl}</div>
+      ${status.scrappedPdfFileUrl ? `<div class="pdf-drive-link" style="margin-top: 8px; font-size: 12px;"><a href="${status.scrappedPdfFileUrl}" target="_blank" style="color: #2196F3; text-decoration: none;">📎 View on Google Drive</a></div>` : ''}
       <div class="pdf-actions">
         <button class="btn-secondary btn-open" data-url="${url.replace(/"/g, '&quot;')}">
           ${status.downloaded ? 'Open' : 'Open & Download'}
@@ -471,6 +575,10 @@ async function uploadSingleFile(url) {
           statusEntry.status.status = 'uploaded';
           statusEntry.status.uploaded = true;
           statusEntry.status.progress = 100;
+          // Store webViewLink if provided
+          if (response.webViewLink) {
+            statusEntry.status.scrappedPdfFileUrl = response.webViewLink;
+          }
         } else {
           statusEntry.status.status = 'error';
           statusEntry.status.error = response?.error || 'Upload failed';
@@ -527,6 +635,10 @@ function handleUploadStatus(data) {
       status.uploaded = data.status === 'uploaded';
       status.progress = data.progress || 0;
       status.error = data.error || null;
+      // Store webViewLink if provided
+      if (data.webViewLink) {
+        status.scrappedPdfFileUrl = data.webViewLink;
+      }
       
       renderPDFList();
       updateStatusBar();
@@ -672,10 +784,30 @@ function updateProcessStatus(message) {
   document.getElementById('processStatus').textContent = message;
 }
 
+function applyFilters() {
+  // Get current filter values
+  const newsTypeFilter = document.getElementById('newsTypeFilter').value;
+  const statusFilter = document.getElementById('statusFilter').value;
+  
+  // Store current filters
+  currentFilters.newsType = newsTypeFilter;
+  currentFilters.status = statusFilter;
+  
+  // Fetch new data from API with filter parameters (instead of filtering existing data)
+  fetchUrls();
+}
+
 function updateStatusBar() {
+  // Count only filtered/visible PDFs
   const total = pdfUrls.length;
-  const downloaded = Object.values(pdfStatus).filter(s => s.downloaded).length;
-  const uploaded = Object.values(pdfStatus).filter(s => s.uploaded).length;
+  const downloaded = pdfUrls.filter(url => {
+    const statusEntry = findStatusByUrl(url);
+    return statusEntry && statusEntry.status.downloaded;
+  }).length;
+  const uploaded = pdfUrls.filter(url => {
+    const statusEntry = findStatusByUrl(url);
+    return statusEntry && statusEntry.status.uploaded;
+  }).length;
   const pending = total - downloaded;
   
   document.getElementById('totalCount').textContent = total;

@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html>
+
 <head>
   <meta charset="utf-8">
   <title>EGX PDF Download Manager</title>
@@ -9,43 +10,51 @@
       padding: 0;
       box-sizing: border-box;
     }
+
     body {
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
       background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
       min-height: 100vh;
       padding: 20px;
     }
+
     .container {
       max-width: 1000px;
       margin: 0 auto;
       background: white;
       border-radius: 12px;
-      box-shadow: 0 10px 40px rgba(0,0,0,0.2);
+      box-shadow: 0 10px 40px rgba(0, 0, 0, 0.2);
       overflow: hidden;
     }
+
     .header {
       background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
       color: white;
       padding: 30px;
       text-align: center;
     }
+
     .header h1 {
       font-size: 28px;
       margin-bottom: 10px;
     }
+
     .header p {
       opacity: 0.9;
       font-size: 14px;
     }
+
     .content {
       padding: 30px;
     }
+
     .controls {
       display: flex;
       gap: 10px;
       margin-bottom: 30px;
       flex-wrap: wrap;
     }
+
     button {
       padding: 12px 24px;
       border: none;
@@ -58,37 +67,45 @@
       align-items: center;
       gap: 8px;
     }
+
     button:disabled {
       opacity: 0.5;
       cursor: not-allowed;
     }
+
     .btn-primary {
       background: #4CAF50;
       color: white;
     }
+
     .btn-primary:hover:not(:disabled) {
       background: #45a049;
       transform: translateY(-2px);
       box-shadow: 0 4px 8px rgba(76, 175, 80, 0.3);
     }
+
     .btn-secondary {
       background: #2196F3;
       color: white;
     }
+
     .btn-secondary:hover:not(:disabled) {
       background: #0b7dda;
       transform: translateY(-2px);
       box-shadow: 0 4px 8px rgba(33, 150, 243, 0.3);
     }
+
     .btn-upload {
       background: #9C27B0;
       color: white;
     }
+
     .btn-upload:hover:not(:disabled) {
       background: #7b1fa2;
       transform: translateY(-2px);
       box-shadow: 0 4px 8px rgba(156, 39, 176, 0.3);
     }
+
     .status-bar {
       background: #f5f5f5;
       padding: 15px;
@@ -100,33 +117,40 @@
       flex-wrap: wrap;
       gap: 10px;
     }
+
     .status-item {
       display: flex;
       align-items: center;
       gap: 8px;
       font-size: 14px;
     }
+
     .status-item .badge {
       padding: 4px 12px;
       border-radius: 12px;
       font-size: 12px;
       font-weight: 600;
     }
+
     .badge-success {
       background: #d4edda;
       color: #155724;
     }
+
     .badge-info {
       background: #d1ecf1;
       color: #0c5460;
     }
+
     .badge-warning {
       background: #fff3cd;
       color: #856404;
     }
+
     .pdf-list {
       list-style: none;
     }
+
     .pdf-item {
       background: #f8f9fa;
       border: 1px solid #e9ecef;
@@ -135,10 +159,12 @@
       margin-bottom: 15px;
       transition: all 0.3s;
     }
+
     .pdf-item:hover {
-      box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
       transform: translateY(-2px);
     }
+
     .pdf-header {
       display: flex;
       justify-content: space-between;
@@ -147,16 +173,19 @@
       flex-wrap: wrap;
       gap: 10px;
     }
+
     .pdf-name {
       font-weight: 600;
       color: #333;
       font-size: 16px;
     }
+
     .pdf-status {
       display: flex;
       gap: 10px;
       align-items: center;
     }
+
     .status-icon {
       width: 20px;
       height: 20px;
@@ -166,51 +195,69 @@
       justify-content: center;
       font-size: 12px;
     }
+
     .status-icon.pending {
       background: #ffc107;
       color: white;
     }
+
     .status-icon.downloading {
       background: #2196F3;
       color: white;
       animation: pulse 1.5s infinite;
     }
+
     .status-icon.completed {
       background: #4CAF50;
       color: white;
     }
+
     .status-icon.uploading {
       background: #9C27B0;
       color: white;
       animation: pulse 1.5s infinite;
     }
+
     .status-icon.uploaded {
       background: #4CAF50;
       color: white;
     }
+
     .status-icon.error {
       background: #f44336;
       color: white;
     }
+
     @keyframes pulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.5; }
+
+      0%,
+      100% {
+        opacity: 1;
+      }
+
+      50% {
+        opacity: 0.5;
+      }
     }
+
     .pdf-url {
       font-size: 12px;
       color: #666;
       word-break: break-all;
       margin-bottom: 15px;
     }
+
     .pdf-actions {
       display: flex;
       gap: 10px;
       flex-wrap: wrap;
     }
+
     .pdf-actions button {
       padding: 8px 16px;
       font-size: 13px;
     }
+
     .progress-bar {
       width: 100%;
       height: 6px;
@@ -219,16 +266,19 @@
       overflow: hidden;
       margin-top: 10px;
     }
+
     .progress-fill {
       height: 100%;
       background: #4CAF50;
       transition: width 0.3s;
     }
+
     .loading {
       text-align: center;
       padding: 40px;
       color: #666;
     }
+
     .spinner {
       border: 3px solid #f3f3f3;
       border-top: 3px solid #4CAF50;
@@ -238,10 +288,17 @@
       animation: spin 1s linear infinite;
       margin: 0 auto 20px;
     }
+
     @keyframes spin {
-      0% { transform: rotate(0deg); }
-      100% { transform: rotate(360deg); }
+      0% {
+        transform: rotate(0deg);
+      }
+
+      100% {
+        transform: rotate(360deg);
+      }
     }
+
     .error-message {
       background: #f8d7da;
       color: #721c24;
@@ -250,6 +307,7 @@
       margin-bottom: 20px;
       border: 1px solid #f5c6cb;
     }
+
     .batch-controls {
       display: flex;
       gap: 15px;
@@ -257,6 +315,7 @@
       margin-bottom: 15px;
       flex-wrap: wrap;
     }
+
     .process-controls {
       display: flex;
       gap: 10px;
@@ -266,15 +325,18 @@
       background: #f8f9fa;
       border-radius: 6px;
     }
+
     .btn-danger {
       background: #f44336;
       color: white;
     }
+
     .btn-danger:hover:not(:disabled) {
       background: #da190b;
       transform: translateY(-2px);
       box-shadow: 0 4px 8px rgba(244, 67, 54, 0.3);
     }
+
     .process-status {
       margin-left: auto;
       font-size: 14px;
@@ -282,6 +344,7 @@
     }
   </style>
 </head>
+
 <body>
   <div class="container">
     <div class="header">
@@ -290,23 +353,49 @@
     </div>
     <div class="content">
       <div id="errorMessage" style="display: none;"></div>
-      
+
       <div class="controls">
         <button class="btn-primary" id="fetchUrlsBtn">
           <span>🔄</span> Fetch PDF URLs
         </button>
       </div>
-      
+
+      <div class="filters"
+        style="display: flex; gap: 15px; align-items: center; margin-bottom: 20px; padding: 15px; background: #f8f9fa; border-radius: 6px; flex-wrap: wrap;">
+        <div class="filter-group" style="display: flex; gap: 10px; align-items: center;">
+          <label for="newsTypeFilter" style="font-weight: 600; color: #333;">News Type:</label>
+          <select id="newsTypeFilter"
+            style="padding: 8px 12px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; min-width: 200px;">
+            <option value="">All</option>
+          </select>
+        </div>
+        <div class="filter-group" style="display: flex; gap: 10px; align-items: center;">
+          <label for="statusFilter" style="font-weight: 600; color: #333;">Status:</label>
+          <select id="statusFilter"
+            style="padding: 8px 12px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; min-width: 150px;">
+            <option value="">All</option>
+            <option value="pending">Pending</option>
+            <option value="completed">Completed</option>
+            <option value="failed">Failed</option>
+            <option value="unknown">Unknown</option>
+          </select>
+        </div>
+        <button class="btn-secondary" id="applyFiltersBtn" style="margin-left: auto;">
+          <span>🔍</span> Apply Filters
+        </button>
+      </div>
+
       <div class="batch-controls">
         <div style="display: flex; gap: 10px; align-items: center;">
           <label for="batchSize">Batch Size:</label>
-          <input type="number" id="batchSize" value="3" min="1" max="10" style="width: 60px; padding: 8px; border: 1px solid #ddd; border-radius: 4px;">
+          <input type="number" id="batchSize" value="3" min="1" max="10"
+            style="width: 60px; padding: 8px; border: 1px solid #ddd; border-radius: 4px;">
         </div>
         <button class="btn-primary" id="processAllBtn">
           <span>🚀</span> Process All (Download & Upload)
         </button>
       </div>
-      
+
       <div class="process-controls" id="processControls" style="display: none;">
         <button class="btn-secondary" id="pauseBtn">
           <span>⏸️</span> Pause
@@ -347,6 +436,5 @@
 
   <script src="download-page.js"></script>
 </body>
+
 </html>
-
-
