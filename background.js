@@ -56,6 +56,23 @@ function findDataUrlByUrl(url) {
   return null;
 }
 
+// Find record ID by URL (handles http/https mismatch)
+function findRecordIdByUrl(url) {
+  if (!url) return null;
+  const normalized = normalizeUrlForMatching(url);
+  // Try exact match first
+  if (urlToRecordId.has(url)) {
+    return urlToRecordId.get(url);
+  }
+  // Try normalized match
+  for (const [key, value] of urlToRecordId.entries()) {
+    if (normalizeUrlForMatching(key) === normalized) {
+      return value;
+    }
+  }
+  return null;
+}
+
 // Load config helper
 async function getConfig() {
   return new Promise((resolve) => {
@@ -77,7 +94,7 @@ async function getConfig() {
 }
 
 // Fetch URLs from API endpoint (GET /egx-pdfs)
-async function fetchUrlsFromEndpoint() {
+async function fetchUrlsFromEndpoint(newsSectorId = null, status = null) {
   try {
     const config = await getConfig();
     const baseUrl = config.apiBaseUrl || 'http://localhost:8001';
@@ -85,7 +102,7 @@ async function fetchUrlsFromEndpoint() {
       'Accept': 'application/json',
       'Content-Type': 'application/json'
     };
-    
+
     // Always use Basic Auth (username:password format)
     if (config.apiKey) {
       // Base64 encode username:password for Basic auth
@@ -93,56 +110,64 @@ async function fetchUrlsFromEndpoint() {
       headers['Authorization'] = `Basic ${credentials}`;
       console.log('[Background] Using Basic Auth');
     }
-    
+
     // Build query parameters
     const params = new URLSearchParams();
-    if (config.fetchStatus) {
+    if (status) {
+      params.append('status', status);
+    } else if (config.fetchStatus) {
       params.append('status', config.fetchStatus);
+    }
+    if (newsSectorId) {
+      params.append('news_sector_id', newsSectorId);
     }
     params.append('page', '1');
     params.append('page_size', '100'); // Max allowed
-    
+
     const url = `${baseUrl}/egx-pdfs?${params.toString()}`;
     console.log('[Background] Fetching URLs from:', url);
-    
+
     const response = await fetch(url, {
       method: 'GET',
       headers: headers
     });
-    
+
     if (!response.ok) {
       const errorText = await response.text();
       throw new Error(`HTTP ${response.status}: ${errorText}`);
     }
-    
+
     const data = await response.json();
-    
+
     // API returns: { items: [{ id, pdf_url, status, ... }], total, page, page_size, total_pages }
     if (!data.items || !Array.isArray(data.items)) {
       throw new Error('Invalid response format: expected object with items array');
     }
-    
-    // Extract URLs and record IDs
+
+    // Extract URLs and record IDs with additional metadata
     const urlsWithIds = data.items.map(item => ({
       url: item.pdf_url,
       recordId: item.id,
-      status: item.status
+      status: item.status,
+      newsSectorId: item.news_sector_id,
+      apiStatus: item.status,
+      scrappedPdfFileUrl: item.scrapped_pdf_file_url
     }));
-    
+
     // Store URL to record ID mapping
     urlsWithIds.forEach(({ url, recordId }) => {
       urlToRecordId.set(url, recordId);
     });
-    
+
     const urls = urlsWithIds.map(item => item.url);
-    
+
     console.log(`[Background] Fetched ${urls.length} URLs (total: ${data.total})`);
-    return { 
-      success: true, 
-      urls: urls, 
+    return {
+      success: true,
+      urls: urls,
       count: urls.length,
       total: data.total,
-      urlsWithIds: urlsWithIds
+      urlsWithIds: urlsWithIds // Include full metadata for frontend
     };
   } catch (error) {
     console.error('[Background] Endpoint fetch error:', error);
@@ -161,15 +186,55 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   }
-  
+
   if (message.type === 'fetchUrlsFromEndpoint') {
     // Fetch URLs from configured endpoint
-    fetchUrlsFromEndpoint().then(result => {
+    fetchUrlsFromEndpoint(message.newsSectorId, message.status).then(result => {
       sendResponse(result);
     });
     return true;
   }
-  
+
+  if (message.type === 'fetchNewsTypes') {
+    // Fetch news types from API
+    (async () => {
+      try {
+        const config = await getConfig();
+        const baseUrl = config.apiBaseUrl || 'http://localhost:8001';
+        const headers = {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json'
+        };
+
+        // Always use Basic Auth
+        if (config.apiKey) {
+          const credentials = btoa(config.apiKey);
+          headers['Authorization'] = `Basic ${credentials}`;
+        }
+
+        const url = `${baseUrl}/egx-news-types`;
+        console.log('[Background] Fetching news types from:', url);
+        const response = await fetch(url, {
+          method: 'GET',
+          headers: headers
+        });
+
+        if (!response.ok) {
+          const errorText = await response.text();
+          throw new Error(`HTTP ${response.status}: ${errorText}`);
+        }
+
+        const data = await response.json();
+        console.log('[Background] Fetched news types:', data);
+        sendResponse({ success: true, newsTypes: data });
+      } catch (error) {
+        console.error('[Background] Fetch news types error:', error);
+        sendResponse({ success: false, error: error.message });
+      }
+    })();
+    return true; // Indicate we will send response asynchronously
+  }
+
   if (message.type === 'testEndpoint') {
     // Test API endpoint connection (GET /egx-pdfs)
     (async () => {
@@ -179,7 +244,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           'Accept': 'application/json',
           'Content-Type': 'application/json'
         };
-        
+
         // Always use Basic Auth (username:password format)
         if (message.apiKey) {
           // Base64 encode username:password for Basic auth
@@ -187,36 +252,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           headers['Authorization'] = `Basic ${credentials}`;
           console.log('[Background] Using Basic Auth');
         }
-        
+
         const params = new URLSearchParams();
         params.append('page', '1');
         params.append('page_size', '10'); // Just test with 10 items
-        
+
         const url = `${baseUrl}/egx-pdfs?${params.toString()}`;
         console.log('[Background] Testing API connection to:', url);
         console.log('[Background] Auth type: Basic Auth');
-        
+
         const response = await fetch(url, {
           method: 'GET',
           headers: headers,
           mode: 'cors' // Explicitly set CORS mode
         });
-        
+
         if (!response.ok) {
           const errorText = await response.text();
           console.error('[Background] API test failed:', response.status, errorText);
           throw new Error(`HTTP ${response.status}: ${errorText}`);
         }
-        
+
         const data = await response.json();
-        
+
         // API returns: { items: [...], total, page, page_size, total_pages }
         if (!data.items || !Array.isArray(data.items)) {
           throw new Error('Invalid response format: expected object with items array');
         }
-        
-        sendResponse({ 
-          success: true, 
+
+        sendResponse({
+          success: true,
           count: data.items.length,
           total: data.total,
           message: `API connected! Found ${data.items.length} items (total: ${data.total})`
@@ -224,31 +289,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } catch (error) {
         console.error('[Background] Test endpoint error:', error);
         let errorMessage = error.message;
-        
+
         // Provide more helpful error messages
         if (errorMessage.includes('Failed to fetch') || errorMessage.includes('NetworkError')) {
           errorMessage = `Network error: Cannot connect to ${baseUrl}. Check if the API server is running and the URL is correct.`;
         } else if (errorMessage.includes('CORS')) {
           errorMessage = `CORS error: The API server needs to allow requests from Chrome extensions.`;
         }
-        
-        sendResponse({ 
-          success: false, 
-          error: errorMessage 
+
+        sendResponse({
+          success: false,
+          error: errorMessage
         });
       }
     })();
     return true;
   }
-  
+
   if (message.type === 'openAllTabs') {
     // Open all PDF URLs in tabs
     const urls = message.urls || [];
-    
+
     // Get config asynchronously
     getConfig().then(config => {
       const delay = config.downloadDelay || 3000;
-      
+
       urls.forEach((url, index) => {
         setTimeout(() => {
           chrome.tabs.create({
@@ -258,18 +323,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }, index * delay);
       });
     });
-    
+
     sendResponse({ success: true, count: urls.length });
     return true;
   }
-  
+
   if (message.type === 'openBatchTabs') {
     // Open PDF URLs in tabs (for batch processing)
     const urls = message.urls || [];
-    
+
     getConfig().then(config => {
       const delay = config.downloadDelay || 3000;
-      
+
       urls.forEach((url, index) => {
         setTimeout(() => {
           chrome.tabs.create({
@@ -279,30 +344,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }, index * delay);
       });
     });
-    
+
     sendResponse({ success: true, count: urls.length });
     return true;
   }
-  
+
   if (message.type === 'openSingleTab') {
     // Open a single PDF URL in a tab (for sequential processing with rate limiting)
     const url = message.url;
-    
+
     if (!url) {
       sendResponse({ success: false, error: 'No URL provided' });
       return true;
     }
-    
+
     chrome.tabs.create({
       url: url,
       active: false
     }, (tab) => {
       sendResponse({ success: true, tabId: tab.id });
     });
-    
+
     return true;
   }
-  
+
   if (message.type === 'getDriveToken') {
     // Get Drive access token for content scripts
     getDriveToken().then(result => {
@@ -312,7 +377,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   }
-  
+
   if (message.type === 'uploadPDF') {
     // Upload a PDF to GCS
     handleUpload(message.url, message.filename).then(result => {
@@ -322,7 +387,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   }
-  
+
   if (message.type === 'uploadAllPDFs') {
     // Upload multiple PDFs
     const urls = message.urls || [];
@@ -331,7 +396,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const filename = getFileNameFromUrlForDrive(url);
       return handleUpload(url, filename).then(result => {
         // Send status update for each upload
-        sendUploadStatusUpdate(url, result.success ? 'uploaded' : 'error', result.success ? 100 : 0, result.error);
+        sendUploadStatusUpdate(url, result.success ? 'uploaded' : 'error', result.success ? 100 : 0, result.error, result.webViewLink);
         return { url, ...result };
       });
     })).then(results => {
@@ -339,7 +404,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   }
-  
+
   if (message.type === 'saveServiceAccount') {
     // Save service account key
     serviceAccountAuth.saveServiceAccountKey(message.jsonKey).then(() => {
@@ -349,7 +414,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   }
-  
+
   if (message.type === 'testServiceAccount') {
     // Test service account connection
     serviceAccountAuth.getAccessToken().then(result => {
@@ -359,7 +424,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   }
-  
+
   if (message.type === 'testDriveFolder') {
     // Test Drive folder access
     (async () => {
@@ -368,39 +433,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         console.log('[Background] Test folder - Input:', folderIdInput);
         const folderId = extractFolderId(folderIdInput);
         console.log('[Background] Test folder - Extracted ID:', folderId);
-        
+
         if (!folderId) {
-          sendResponse({ 
-            success: false, 
-            error: 'Folder ID is required' 
+          sendResponse({
+            success: false,
+            error: 'Folder ID is required'
           });
           return;
         }
-        
+
         // Force token refresh to ensure we have the correct scope
         const tokenResult = await serviceAccountAuth.getAccessToken(true);
         if (!tokenResult.success) {
           console.error('[Background] Token generation failed:', tokenResult.error);
-          sendResponse({ 
-            success: false, 
-            error: `Authentication failed: ${tokenResult.error}` 
+          sendResponse({
+            success: false,
+            error: `Authentication failed: ${tokenResult.error}`
           });
           return;
         }
         console.log('[Background] Token obtained, length:', tokenResult.token.length);
-        
+
         // Check folder access (add supportsAllDrives=true for Shared Drive support)
         const apiUrl = `https://www.googleapis.com/drive/v3/files/${folderId}?fields=id,name,capabilities,permissions,driveId&supportsAllDrives=true`;
         console.log('[Background] Test folder - API URL:', apiUrl);
-        
+
         const folderResponse = await fetch(apiUrl, {
           headers: {
             'Authorization': `Bearer ${tokenResult.token}`
           }
         });
-        
+
         console.log('[Background] Test folder - Response status:', folderResponse.status);
-        
+
         if (!folderResponse.ok) {
           const errorText = await folderResponse.text();
           console.log('[Background] Test folder - Error response:', errorText);
@@ -410,45 +475,45 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           } catch (e) {
             // Not JSON
           }
-          
+
           if (folderResponse.status === 404) {
-            sendResponse({ 
-              success: false, 
-              error: `Folder not found. Extracted ID: ${folderId}. Please verify the Folder ID is correct and the folder is in a Shared Drive.` 
+            sendResponse({
+              success: false,
+              error: `Folder not found. Extracted ID: ${folderId}. Please verify the Folder ID is correct and the folder is in a Shared Drive.`
             });
           } else if (folderResponse.status === 403) {
-            sendResponse({ 
-              success: false, 
-              error: `Access denied. Please add the service account (egx-chrome-extension@stockastic-458118.iam.gserviceaccount.com) as a member of the Shared Drive with "Content Manager" role.` 
+            sendResponse({
+              success: false,
+              error: `Access denied. Please add the service account (egx-chrome-extension@stockastic-458118.iam.gserviceaccount.com) as a member of the Shared Drive with "Content Manager" role.`
             });
           } else {
-            sendResponse({ 
-              success: false, 
-              error: `Cannot access folder: HTTP ${folderResponse.status}. ${errorData.error?.message || errorText || 'Unknown error'}` 
+            sendResponse({
+              success: false,
+              error: `Cannot access folder: HTTP ${folderResponse.status}. ${errorData.error?.message || errorText || 'Unknown error'}`
             });
           }
           return;
         }
-        
+
         const folderData = await folderResponse.json();
         console.log('[Background] Test folder - Success:', folderData);
-        sendResponse({ 
-          success: true, 
+        sendResponse({
+          success: true,
           message: `✅ Folder accessible: "${folderData.name}" (${folderData.id})`,
           folderName: folderData.name,
           folderId: folderData.id
         });
       } catch (error) {
         console.error('[Background] Test folder - Exception:', error);
-        sendResponse({ 
-          success: false, 
-          error: `Test failed: ${error.message}` 
+        sendResponse({
+          success: false,
+          error: `Test failed: ${error.message}`
         });
       }
     })();
     return true;
   }
-  
+
   if (message.type === 'removeServiceAccount') {
     // Remove service account key
     serviceAccountAuth.removeServiceAccountKey().then(() => {
@@ -458,12 +523,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   }
-  
+
   if (message.type === 'downloadPDFToDir') {
     // Download PDF to egx_pdfs subdirectory
     const filename = message.filename;
     const originalUrl = message.url || '';
-    
+
     // Check if we received a data URL (blob) or a regular URL
     if (message.dataUrl) {
       // Use data URL from content script (preserves session/cookies)
@@ -526,7 +591,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     return true;
   }
-  
+
   if (message.type === 'getStatus') {
     // Return current download status for all tracked downloads
     // Check active downloads and send their status
@@ -538,7 +603,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           let status = 'downloading';
           let progress = 0;
           let error = null;
-          
+
           if (download.state === 'complete') {
             status = 'completed';
             progress = 100;
@@ -553,17 +618,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           } else if (download.totalBytes > 0) {
             progress = Math.round((download.bytesReceived / download.totalBytes) * 100);
           }
-          
+
           sendDownloadStatusUpdate(info.url, status, progress, error);
         }
       });
     });
-    
+
     // Also send status for completed downloads (in case page missed the initial update)
     completedDownloads.forEach((statusInfo, url) => {
       sendDownloadStatusUpdate(url, statusInfo.status, statusInfo.progress, statusInfo.error);
     });
-    
+
     sendResponse({ success: true });
     return true;
   }
@@ -573,20 +638,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 async function handleUpload(url, filename) {
   try {
     const config = await getConfig();
-    
+
     // Try to get stored data URL (handles http/https mismatch)
     let storedDataUrl = null;
     const dataUrlEntry = findDataUrlByUrl(url);
     if (dataUrlEntry) {
       storedDataUrl = dataUrlEntry.value;
     }
-    
+
     // Upload to Google Drive (pass data URL if available)
     const uploadResult = await uploadToDrive(url, filename, config, storedDataUrl);
-    
+
     // If upload successful, update API record
     if (uploadResult.success && uploadResult.webViewLink) {
-      const recordId = urlToRecordId.get(url);
+      const recordId = findRecordIdByUrl(url);
       if (recordId) {
         try {
           await updateApiRecord(recordId, {
@@ -602,7 +667,7 @@ async function handleUpload(url, filename) {
         console.warn(`[Background] No record ID found for URL: ${url}`);
       }
     }
-    
+
     return uploadResult;
   } catch (error) {
     console.error('[Background] Upload error:', error);
@@ -617,7 +682,7 @@ async function updateApiRecord(recordId, data, config) {
     'Accept': 'application/json',
     'Content-Type': 'application/json'
   };
-  
+
   // Always use Basic Auth (username:password format)
   if (config.apiKey) {
     // Base64 encode username:password for Basic auth
@@ -625,21 +690,21 @@ async function updateApiRecord(recordId, data, config) {
     headers['Authorization'] = `Basic ${credentials}`;
     console.log('[Background] Using Basic Auth for API update');
   }
-  
+
   const url = `${baseUrl}/egx-pdfs/${recordId}`;
   console.log(`[Background] Updating API record ${recordId}:`, data);
-  
+
   const response = await fetch(url, {
     method: 'PUT',
     headers: headers,
     body: JSON.stringify(data)
   });
-  
+
   if (!response.ok) {
     const errorText = await response.text();
     throw new Error(`HTTP ${response.status}: ${errorText}`);
   }
-  
+
   return await response.json();
 }
 
@@ -649,26 +714,26 @@ async function updateApiRecord(recordId, data, config) {
 // Extract folder ID from URL or return as-is if already an ID
 function extractFolderId(folderIdOrUrl) {
   if (!folderIdOrUrl) return '';
-  
+
   // If it's already just an ID (no slashes or special chars), return as-is
   if (!folderIdOrUrl.includes('/') && !folderIdOrUrl.includes('?')) {
     return folderIdOrUrl.trim();
   }
-  
+
   // Try to extract from URL
   // Pattern: https://drive.google.com/drive/folders/FOLDER_ID
   const match = folderIdOrUrl.match(/\/folders\/([a-zA-Z0-9_-]+)/);
   if (match && match[1]) {
     return match[1];
   }
-  
+
   // If no match, try to extract any alphanumeric string that looks like an ID
   // Google Drive folder IDs are typically 33 characters, alphanumeric with dashes/underscores
   const idMatch = folderIdOrUrl.match(/([a-zA-Z0-9_-]{25,})/);
   if (idMatch && idMatch[1]) {
     return idMatch[1];
   }
-  
+
   // Return as-is if we can't extract
   return folderIdOrUrl.trim();
 }
@@ -680,10 +745,10 @@ function dataURLtoBlob(dataURL) {
   const bstr = atob(arr[1]);
   let n = bstr.length;
   const u8arr = new Uint8Array(n);
-  while(n--) {
+  while (n--) {
     u8arr[n] = bstr.charCodeAt(n);
   }
-  return new Blob([u8arr], {type: mime});
+  return new Blob([u8arr], { type: mime });
 }
 
 async function uploadToDrive(sourceUrl, filename, config, dataUrl = null) {
@@ -691,39 +756,39 @@ async function uploadToDrive(sourceUrl, filename, config, dataUrl = null) {
   const retryDelay = config.uploadRetryDelay || 5000;
   const folderIdInput = config.driveFolderId || '';
   const folderName = config.driveFolderName || 'EGX PDFs';
-  
+
   // Extract folder ID from URL if full URL was provided
   const folderId = extractFolderId(folderIdInput);
-  
+
   // Get OAuth token
   const tokenResult = await getDriveToken();
   if (!tokenResult.success) {
     return { success: false, error: `Authentication failed: ${tokenResult.error}` };
   }
-  
+
   // Service accounts cannot create folders or upload to root
   // User must provide a folder ID that has been shared with the service account
   if (!folderId) {
-    return { 
-      success: false, 
-      error: 'Drive Folder ID is required. Service accounts cannot create folders. Please share a folder with your service account email and enter its Folder ID in the settings.' 
+    return {
+      success: false,
+      error: 'Drive Folder ID is required. Service accounts cannot create folders. Please share a folder with your service account email and enter its Folder ID in the settings.'
     };
   }
-  
+
   const targetFolderId = folderId;
-  
-    // Verify folder access before attempting upload
-    console.log(`[Background] Verifying access to folder: ${targetFolderId}`);
-    try {
-      const folderCheckResponse = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${targetFolderId}?fields=id,name,capabilities,driveId&supportsAllDrives=true`,
-        {
-          headers: {
-            'Authorization': `Bearer ${tokenResult.token}`
-          }
+
+  // Verify folder access before attempting upload
+  console.log(`[Background] Verifying access to folder: ${targetFolderId}`);
+  try {
+    const folderCheckResponse = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${targetFolderId}?fields=id,name,capabilities,driveId&supportsAllDrives=true`,
+      {
+        headers: {
+          'Authorization': `Bearer ${tokenResult.token}`
         }
-      );
-    
+      }
+    );
+
     if (!folderCheckResponse.ok) {
       const errorData = await folderCheckResponse.json().catch(() => ({}));
       if (folderCheckResponse.status === 404) {
@@ -743,16 +808,16 @@ async function uploadToDrive(sourceUrl, filename, config, dataUrl = null) {
         };
       }
     }
-    
+
     const folderData = await folderCheckResponse.json();
     console.log(`[Background] ✅ Folder accessible: ${folderData.name} (${folderData.id})`);
   } catch (error) {
     console.error(`[Background] Error verifying folder access:`, error);
     // Continue with upload attempt - might still work
   }
-  
+
   let attempt = 0;
-  
+
   while (attempt < retryAttempts) {
     try {
       // Use stored data URL if available (bypasses bot protection), otherwise fetch from URL
@@ -769,11 +834,11 @@ async function uploadToDrive(sourceUrl, filename, config, dataUrl = null) {
         blob = await fileResponse.blob();
       }
       const contentType = blob.type || 'application/pdf';
-      
+
       // CRITICAL: Always extract filename from source URL first (source of truth)
       // This ensures we get the correct original filename from the PDF URL
       let driveFileName = getFileNameFromUrlForDrive(sourceUrl);
-      
+
       // Only use passed filename as fallback if URL extraction fails
       if (!driveFileName || driveFileName === 'document.pdf' || driveFileName === 'undefined') {
         // Try to extract from passed filename parameter
@@ -789,37 +854,37 @@ async function uploadToDrive(sourceUrl, filename, config, dataUrl = null) {
           driveFileName = driveFileName.replace(/^.*[\\\/]/, '');
         }
       }
-      
+
       // Final validation and fallback
       if (!driveFileName || driveFileName === 'undefined' || driveFileName.trim() === '') {
         driveFileName = 'document.pdf';
         console.warn(`[Background] ⚠️ Using fallback filename: ${driveFileName} (URL: ${sourceUrl})`);
       }
-      
+
       // Ensure .pdf extension
       if (!driveFileName.toLowerCase().endsWith('.pdf')) {
         driveFileName += '.pdf';
       }
-      
+
       console.log(`[Background] ✅ Uploading file: ${driveFileName} (extracted from URL: ${sourceUrl})`);
-      
+
       // Create file metadata
       const metadata = {
         name: driveFileName
       };
-      
+
       if (targetFolderId && targetFolderId !== 'root') {
         metadata.parents = [targetFolderId];
         // For Shared Drives, we might need to specify the driveId
         // But parents should be enough if the service account is a member
       }
-      
+
       // Upload using multipart upload
       // Add supportsAllDrives=true for Shared Drive support
       const formData = new FormData();
       formData.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
       formData.append('file', blob, driveFileName);
-      
+
       const uploadResponse = await fetch(
         'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true',
         {
@@ -830,49 +895,60 @@ async function uploadToDrive(sourceUrl, filename, config, dataUrl = null) {
           body: formData
         }
       );
-      
-        if (!uploadResponse.ok) {
-          const errorText = await uploadResponse.text();
-          let errorMessage = `Drive upload failed: HTTP ${uploadResponse.status} - ${errorText}`;
-          
-          // Provide helpful error messages for common issues
-          if (uploadResponse.status === 403) {
-            try {
-              const errorData = JSON.parse(errorText);
-              if (errorData.error?.message?.includes('storage quota') || errorData.error?.message?.includes('storageQuotaExceeded')) {
-                errorMessage = `Service accounts CANNOT upload to personal Google Drive folders.\n\n` +
-                  `Solutions:\n` +
-                  `1. Use a Google Workspace Shared Drive (create one and use that folder instead)\n` +
-                  `2. Switch to OAuth authentication (use a regular user account instead of service account)\n\n` +
-                  `The folder is correctly shared, but Google blocks service account uploads to personal Drive.\n` +
-                  `Original error: ${errorData.error.message}`;
-              }
-            } catch (e) {
-              // Keep original error message
+
+      if (!uploadResponse.ok) {
+        const errorText = await uploadResponse.text();
+        let errorMessage = `Drive upload failed: HTTP ${uploadResponse.status} - ${errorText}`;
+
+        // Provide helpful error messages for common issues
+        if (uploadResponse.status === 403) {
+          try {
+            const errorData = JSON.parse(errorText);
+            if (errorData.error?.message?.includes('storage quota') || errorData.error?.message?.includes('storageQuotaExceeded')) {
+              errorMessage = `Service accounts CANNOT upload to personal Google Drive folders.\n\n` +
+                `Solutions:\n` +
+                `1. Use a Google Workspace Shared Drive (create one and use that folder instead)\n` +
+                `2. Switch to OAuth authentication (use a regular user account instead of service account)\n\n` +
+                `The folder is correctly shared, but Google blocks service account uploads to personal Drive.\n` +
+                `Original error: ${errorData.error.message}`;
             }
+          } catch (e) {
+            // Keep original error message
           }
-          
-          throw new Error(errorMessage);
         }
-      
+
+        throw new Error(errorMessage);
+      }
+
       const result = await uploadResponse.json();
       console.log(`[Background] ✅ Drive upload successful: ${driveFileName} (ID: ${result.id})`);
+      
+      // Construct webViewLink from file ID (Drive API doesn't return it in upload response)
+      // Format: https://drive.google.com/file/d/{fileId}/view
+      const webViewLink = result.id ? `https://drive.google.com/file/d/${result.id}/view` : null;
+      
       return {
         success: true,
         filename: driveFileName,
         fileId: result.id,
-        webViewLink: result.webViewLink,
+        webViewLink: webViewLink,
         size: blob.size
       };
-      
+
     } catch (error) {
       attempt++;
       console.error(`[Background] Upload attempt ${attempt} failed:`, error);
-      
+
+      // Check if error is 404, if so, do not retry
+      if (error.message.includes('HTTP 404')) {
+        console.error(`[Background] URL not found (404), aborting retries for: ${sourceUrl}`);
+        return { success: false, error: 'File not found (HTTP 404)', filename: filename };
+      }
+
       if (attempt >= retryAttempts) {
         return { success: false, error: error.message, filename: filename };
       }
-      
+
       await new Promise(resolve => setTimeout(resolve, retryDelay));
     }
   }
@@ -937,23 +1013,23 @@ function getFileNameFromUrlForDrive(url) {
     const urlObj = new URL(url);
     const pathname = urlObj.pathname;
     let fileName = pathname.split('/').pop() || 'document.pdf';
-    
+
     // Clean up filename - decode URL encoding
     fileName = decodeURIComponent(fileName);
-    
+
     // Remove query parameters if any (e.g., "file.pdf?download=1" -> "file.pdf")
     if (fileName.includes('?')) {
       fileName = fileName.split('?')[0];
     }
-    
+
     // Remove invalid characters for file systems (but keep original name as much as possible)
     fileName = fileName.replace(/[<>:"/\\|?*]/g, '_');
-    
+
     // Ensure .pdf extension
     if (!fileName.toLowerCase().endsWith('.pdf')) {
       fileName += '.pdf';
     }
-    
+
     // Return clean filename without directory prefix
     return fileName;
   } catch (e) {
@@ -967,7 +1043,7 @@ function getDriveFileName(filenameOrPath) {
   if (!filenameOrPath || typeof filenameOrPath !== 'string') {
     return 'document.pdf';
   }
-  
+
   // Remove directory path if present
   let fileName = filenameOrPath;
   if (fileName.includes('/')) {
@@ -977,15 +1053,15 @@ function getDriveFileName(filenameOrPath) {
   if (fileName.includes('\\')) {
     fileName = fileName.split('\\').pop();
   }
-  
+
   // Remove any remaining path separators
   fileName = fileName.replace(/^.*[\\\/]/, '');
-  
+
   // Fallback
   if (!fileName || fileName === 'undefined') {
     fileName = 'document.pdf';
   }
-  
+
   return fileName;
 }
 
@@ -1017,7 +1093,7 @@ function sendDownloadStatusUpdate(url, status, progress, error = null) {
 }
 
 // Send upload status update to download page
-function sendUploadStatusUpdate(url, status, progress, error = null) {
+function sendUploadStatusUpdate(url, status, progress, error = null, webViewLink = null) {
   console.log(`[Background] Sending upload status update: ${url} - ${status} (${progress}%)`);
   try {
     chrome.runtime.sendMessage({
@@ -1027,7 +1103,8 @@ function sendUploadStatusUpdate(url, status, progress, error = null) {
         url: url,
         status: status,
         progress: progress,
-        error: error
+        error: error,
+        webViewLink: webViewLink
       }
     }, (response) => {
       if (chrome.runtime.lastError) {
@@ -1043,17 +1120,17 @@ function sendUploadStatusUpdate(url, status, progress, error = null) {
 chrome.downloads.onChanged.addListener((downloadDelta) => {
   const downloadId = downloadDelta.id;
   const tracking = downloadTracking.get(downloadId);
-  
+
   if (!tracking) {
     return; // Not one of our tracked downloads
   }
-  
+
   const url = tracking.url;
-  
+
   // Check if download completed
   if (downloadDelta.state && downloadDelta.state.current === 'complete') {
     console.log(`[Background] ✅ Download completed: ${tracking.filename} (URL: ${url})`);
-    
+
     // Store data URL if available (for uploads without re-fetching)
     if (tracking.dataUrl) {
       // Check if there's an existing entry with different protocol
@@ -1066,7 +1143,7 @@ chrome.downloads.onChanged.addListener((downloadDelta) => {
         pdfDataUrls.set(url, tracking.dataUrl);
       }
     }
-    
+
     // Store completed status permanently - check if there's an existing entry with different protocol
     const existing = findCompletedDownload(url);
     if (existing) {
@@ -1083,7 +1160,7 @@ chrome.downloads.onChanged.addListener((downloadDelta) => {
       downloadTracking.delete(downloadId);
     }, 5000);
   }
-  
+
   // Check if download failed
   if (downloadDelta.state && downloadDelta.state.current === 'interrupted') {
     const error = downloadDelta.error ? downloadDelta.error.current : 'Download interrupted';
@@ -1098,9 +1175,20 @@ chrome.downloads.onChanged.addListener((downloadDelta) => {
       completedDownloads.set(url, { status: 'error', progress: 0, error: error });
     }
     sendDownloadStatusUpdate(url, 'error', 0, error);
+
+    // Update API status to 'failed'
+    const recordId = findRecordIdByUrl(url);
+    if (recordId) {
+      getConfig().then(config => {
+        updateApiRecord(recordId, { status: 'failed' }, config).catch(err => {
+          console.error(`[Background] Failed to update API status to failed:`, err);
+        });
+      });
+    }
+
     downloadTracking.delete(downloadId);
   }
-  
+
   // Update progress if available
   if (downloadDelta.bytesReceived && downloadDelta.totalBytes) {
     const progress = Math.round((downloadDelta.bytesReceived.current / downloadDelta.totalBytes.current) * 100);
