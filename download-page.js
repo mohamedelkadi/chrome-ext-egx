@@ -771,15 +771,24 @@ async function waitForDownloadsToComplete(urls, timeout = 30000) {
       };
     });
 
+    // Check if all downloads are complete (either status='completed' OR downloaded=true)
     const allComplete = urls.every(url => {
       const statusEntry = findStatusByUrl(url);
-      return statusEntry && statusEntry.status.downloaded;
+      if (!statusEntry) return false;
+      // Consider complete if status is 'completed' OR downloaded flag is true
+      const isComplete = statusEntry.status.status === 'completed' || statusEntry.status.downloaded === true;
+      if (statusEntry.status.status === 'completed' && !statusEntry.status.downloaded) {
+        // Auto-set downloaded flag if status is completed but flag isn't set
+        console.log(`[Download Page] Auto-setting downloaded=true for ${url} (status: completed)`);
+        statusEntry.status.downloaded = true;
+      }
+      return isComplete;
     });
 
     // Check for errors - if any download failed, we should stop waiting
     const hasError = urls.some(url => {
       const statusEntry = findStatusByUrl(url);
-      return statusEntry && statusEntry.status.status === 'error';
+      return statusEntry && (statusEntry.status.status === 'error' || statusEntry.status.status === 'failed');
     });
 
     // Check for stuck downloads (downloading for more than 20 seconds without progress)
@@ -802,6 +811,7 @@ async function waitForDownloadsToComplete(urls, timeout = 30000) {
             statusEntry.status.status === 'downloading' &&
             elapsed > 20000 &&
             (!statusEntry.status.progress || statusEntry.status.progress === 0)) {
+            console.log(`[Download Page] Marking ${url} as stuck/timed out`);
             statusEntry.status.status = 'error';
             statusEntry.status.error = 'Download stuck or timed out';
             statusEntry.status.downloaded = false;
@@ -815,6 +825,7 @@ async function waitForDownloadsToComplete(urls, timeout = 30000) {
           processState.activeTabs.shift();
         }
       });
+      console.log(`[Download Page] Exiting wait due to ${hasError ? 'error' : 'stuck download'}`);
       return;
     }
 
@@ -825,6 +836,7 @@ async function waitForDownloadsToComplete(urls, timeout = 30000) {
           processState.activeTabs.shift(); // Remove first tab (FIFO)
         }
       });
+      console.log(`[Download Page] All downloads complete for batch`);
       return;
     }
 
@@ -832,9 +844,11 @@ async function waitForDownloadsToComplete(urls, timeout = 30000) {
   }
 
   // Timeout reached - mark incomplete downloads as errors
+  console.log(`[Download Page] Timeout reached after ${timeout}ms`);
   urls.forEach(url => {
     const statusEntry = findStatusByUrl(url);
-    if (statusEntry && !statusEntry.status.downloaded && statusEntry.status.status !== 'error') {
+    if (statusEntry && !statusEntry.status.downloaded && statusEntry.status.status !== 'error' && statusEntry.status.status !== 'completed') {
+      console.log(`[Download Page] Marking ${url} as timeout (status: ${statusEntry.status.status})`);
       statusEntry.status.status = 'error';
       statusEntry.status.error = 'Download timeout';
       statusEntry.status.downloaded = false;
