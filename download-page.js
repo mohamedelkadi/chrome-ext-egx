@@ -15,7 +15,10 @@ let processState = {
   currentIndex: 0,
   totalPDFs: 0,
   activeTabs: [], // Track active tab IDs for rate limiting
-  batchSize: 3
+  batchSize: 3,
+  currentPage: 1,
+  totalPages: 1,
+  autoContinue: false // Whether to auto-continue to next page
 };
 
 // Normalize URL for matching (removes protocol to handle http/https mismatch)
@@ -167,7 +170,8 @@ async function fetchUrls() {
   sendToBackground({
     type: 'fetchUrlsFromEndpoint',
     newsSectorId: newsTypeFilter || null,
-    status: statusFilter || null
+    status: statusFilter || null,
+    page: processState.currentPage
   });
 }
 
@@ -283,6 +287,11 @@ function handleUrlsFetched(data, error) {
 
     // Store all PDFs and render (no need to call applyFilters since fetchUrls already uses current filter values)
     pdfUrls = allPdfUrls;
+
+    // Update pagination info
+    if (data.page) processState.currentPage = data.page;
+    if (data.totalPages) processState.totalPages = data.totalPages;
+
     renderPDFList();
     updateStatusBar();
   } else if (data && data.success && data.urls && Array.isArray(data.urls)) {
@@ -441,6 +450,9 @@ async function processAll() {
   // Get batch size from input (used as rate limiter for concurrent tabs)
   processState.batchSize = parseInt(document.getElementById('batchSize').value) || 3;
 
+  // Get auto-continue setting
+  processState.autoContinue = document.getElementById('autoContinue').checked;
+
   // Find PDFs that need processing (download or upload)
   const toProcess = pdfUrls.filter(url => {
     const statusEntry = findStatusByUrl(url);
@@ -528,6 +540,41 @@ async function processSequentially(pdfList) {
 
   // Cleanup
   if (!processState.isStopped) {
+    updateProcessStatus('Page complete! Closing tabs...');
+
+    // Close all open tabs
+    await closeAllTabs();
+
+    // Check if we should continue to next page
+    if (processState.autoContinue && processState.currentPage < processState.totalPages) {
+      updateProcessStatus(`Loading next page (${processState.currentPage + 1}/${processState.totalPages})...`);
+      await new Promise(resolve => setTimeout(resolve, 2000));
+
+      // Increment page and fetch next batch
+      processState.currentPage++;
+      await fetchUrls();
+
+      // Wait for URLs to be loaded
+      await new Promise(resolve => setTimeout(resolve, 2000));
+
+      // Continue processing
+      if (pdfUrls.length > 0) {
+        const toProcess = pdfUrls.filter(url => {
+          const statusEntry = findStatusByUrl(url);
+          if (!statusEntry) return true;
+          const status = statusEntry.status;
+          return !status.downloaded || (status.downloaded && !status.uploaded);
+        });
+
+        if (toProcess.length > 0) {
+          processState.currentIndex = 0;
+          processState.totalPDFs = toProcess.length;
+          await processSequentially(toProcess);
+          return; // Don't call finishProcessing yet
+        }
+      }
+    }
+
     updateProcessStatus('All done!');
     setTimeout(() => finishProcessing(), 2000);
   } else {
@@ -885,6 +932,38 @@ function finishProcessing() {
   updateProcessStatus('');
 }
 
+async function closeAllTabs() {
+  return new Promise((resolve) => {
+    // Query all tabs with EGX URLs
+    chrome.tabs.query({}, (tabs) => {
+      const egxTabs = tabs.filter(tab =>
+        tab.url && (tab.url.includes('egx.com.eg') || tab.url.includes('.pdf'))
+      );
+
+      if (egxTabs.length > 0) {
+        console.log(`[Download Page] Closing ${egxTabs.length} tabs`);
+        const closePromises = egxTabs.map(tab => {
+          return new Promise((resolveClose) => {
+            chrome.tabs.remove(tab.id, () => {
+              if (chrome.runtime.lastError) {
+                console.error('[Download Page] Error closing tab:', chrome.runtime.lastError);
+              }
+              resolveClose();
+            });
+          });
+        });
+
+        Promise.all(closePromises).then(() => {
+          processState.activeTabs = [];
+          resolve();
+        });
+      } else {
+        resolve();
+      }
+    });
+  });
+}
+
 function updateProcessStatus(message) {
   document.getElementById('processStatus').textContent = message;
 }
@@ -915,7 +994,9 @@ function updateStatusBar() {
   }).length;
   const pending = total - downloaded;
 
-  document.getElementById('totalCount').textContent = total;
+  // Update counts with page info
+  const pageInfo = processState.totalPages > 1 ? ` (Page ${processState.currentPage}/${processState.totalPages})` : '';
+  document.getElementById('totalCount').textContent = `${total}${pageInfo}`;
   document.getElementById('downloadedCount').textContent = downloaded;
   document.getElementById('uploadedCount').textContent = uploaded;
   document.getElementById('pendingCount').textContent = pending;

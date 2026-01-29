@@ -101,7 +101,7 @@ async function getConfig() {
 }
 
 // Fetch URLs from API endpoint (GET /egx-pdfs)
-async function fetchUrlsFromEndpoint(newsSectorId = null, status = null) {
+async function fetchUrlsFromEndpoint(newsSectorId = null, status = null, page = 1) {
   try {
     const config = await getConfig();
     const baseUrl = config.apiBaseUrl || 'http://localhost:8001';
@@ -128,7 +128,7 @@ async function fetchUrlsFromEndpoint(newsSectorId = null, status = null) {
     if (newsSectorId) {
       params.append('news_sector_id', newsSectorId);
     }
-    params.append('page', '1');
+    params.append('page', String(page));
     params.append('page_size', '100'); // Max allowed
 
     const url = `${baseUrl}/egx-pdfs?${params.toString()}`;
@@ -168,12 +168,14 @@ async function fetchUrlsFromEndpoint(newsSectorId = null, status = null) {
 
     const urls = urlsWithIds.map(item => item.url);
 
-    console.log(`[Background] Fetched ${urls.length} URLs (total: ${data.total})`);
+    console.log(`[Background] Fetched ${urls.length} URLs (total: ${data.total}, page: ${data.page}/${data.total_pages})`);
     return {
       success: true,
       urls: urls,
       count: urls.length,
       total: data.total,
+      page: data.page || page,
+      totalPages: data.total_pages || 1,
       urlsWithIds: urlsWithIds // Include full metadata for frontend
     };
   } catch (error) {
@@ -204,7 +206,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'fetchUrlsFromEndpoint') {
     // Fetch URLs from configured endpoint
-    fetchUrlsFromEndpoint(message.newsSectorId, message.status).then(result => {
+    fetchUrlsFromEndpoint(message.newsSectorId, message.status, message.page).then(result => {
       sendResponse(result);
     });
     return true;
