@@ -24,6 +24,18 @@
         const blob = await response.blob();
         console.log('✅ PDF fetched, size:', blob.size, 'bytes');
         
+        // Validate that we actually got a PDF, not HTML
+        const responseContentType = response.headers.get('content-type') || '';
+        const isPDF = blob.type === 'application/pdf' || 
+                     responseContentType.includes('application/pdf') ||
+                     (blob.type === '' && responseContentType === '' && window.location.href.toLowerCase().endsWith('.pdf'));
+        const isHTML = blob.type === 'text/html' || responseContentType.includes('text/html');
+        
+        if (isHTML || (!isPDF && blob.size < 1000)) {
+          console.error('❌ Rejected non-PDF content:', blob.type, responseContentType);
+          throw new Error(`Expected PDF but got ${blob.type || responseContentType}`);
+        }
+        
         // Convert blob to data URL to avoid CORS issues with downloads
         const reader = new FileReader();
         reader.onloadend = () => {
@@ -50,8 +62,12 @@
       } catch (error) {
         console.error('❌ Failed to fetch PDF:', error);
         
-        // Fallback: try direct URL download
-        if (typeof chrome !== 'undefined' && chrome.runtime) {
+        // Only use fallback if the error is NOT about HTML content
+        // If HTML was detected, don't try fallback as it will likely also be HTML
+        const isHtmlError = error.message && (error.message.includes('HTML') || error.message.includes('text/html'));
+        
+        // Fallback: try direct URL download (only if not HTML error)
+        if (!isHtmlError && typeof chrome !== 'undefined' && chrome.runtime) {
           chrome.runtime.sendMessage({
             type: 'downloadPDFToDir',
             url: window.location.href,
@@ -63,6 +79,8 @@
               console.error('❌ Fallback download failed:', response?.error);
             }
           });
+        } else if (isHtmlError) {
+          console.error('❌ Skipping fallback download - HTML content detected');
         }
       }
     }, 2000); // Wait 2 seconds for PDF to load
