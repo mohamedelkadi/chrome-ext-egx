@@ -182,7 +182,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       url: message.url,
       active: false
     }, (tab) => {
-      sendResponse(tab);
+      if (chrome.runtime.lastError) {
+        console.error('[Background] Failed to create tab:', chrome.runtime.lastError);
+        sendResponse({ error: chrome.runtime.lastError.message });
+      } else if (tab) {
+        sendResponse(tab);
+      } else {
+        console.error('[Background] Tab creation failed: tab is undefined');
+        sendResponse({ error: 'Failed to create tab: tab is undefined' });
+      }
     });
     return true;
   }
@@ -362,7 +370,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       url: url,
       active: false
     }, (tab) => {
-      sendResponse({ success: true, tabId: tab.id });
+      if (chrome.runtime.lastError) {
+        console.error('[Background] Failed to create tab:', chrome.runtime.lastError);
+        sendResponse({ success: false, error: chrome.runtime.lastError.message });
+      } else if (tab && tab.id) {
+        sendResponse({ success: true, tabId: tab.id });
+      } else {
+        console.error('[Background] Tab creation failed: tab is undefined');
+        sendResponse({ success: false, error: 'Failed to create tab: tab is undefined' });
+      }
     });
 
     return true;
@@ -531,6 +547,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     // Check if we received a data URL (blob) or a regular URL
     if (message.dataUrl) {
+      // Validate data URL MIME type - reject HTML
+      const dataUrlMime = message.dataUrl.split(',')[0].split(':')[1]?.split(';')[0] || '';
+      
+      if (dataUrlMime === 'text/html' || dataUrlMime.includes('text/html')) {
+        console.error('[Background] ❌ Rejected HTML data URL:', originalUrl);
+        sendResponse({ success: false, error: 'HTML content detected instead of PDF' });
+        return true;
+      }
+      
       // Use data URL from content script (preserves session/cookies)
       chrome.downloads.download({
         url: message.dataUrl,
@@ -741,14 +766,33 @@ function extractFolderId(folderIdOrUrl) {
 // Convert data URL to Blob
 function dataURLtoBlob(dataURL) {
   const arr = dataURL.split(',');
-  const mime = arr[0].match(/:(.*?);/)[1];
+  const mimeMatch = arr[0].match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
   const bstr = atob(arr[1]);
   let n = bstr.length;
   const u8arr = new Uint8Array(n);
   while (n--) {
     u8arr[n] = bstr.charCodeAt(n);
   }
-  return new Blob([u8arr], { type: mime });
+  const blob = new Blob([u8arr], { type: mime });
+  
+  // Validate blob - check if it's HTML by examining first bytes
+  if (mime === 'text/html' || mime.includes('text/html')) {
+    throw new Error('HTML content detected in data URL');
+  }
+  
+  // Check first few bytes for HTML signature (<html, <!DOCTYPE, etc.)
+  if (u8arr.length > 0) {
+    const firstBytes = String.fromCharCode.apply(null, Array.from(u8arr.slice(0, Math.min(100, u8arr.length))));
+    if (firstBytes.trim().toLowerCase().startsWith('<!doctype') || 
+        firstBytes.trim().toLowerCase().startsWith('<html') ||
+        firstBytes.includes('<!DOCTYPE') ||
+        firstBytes.includes('<html')) {
+      throw new Error('HTML content detected in blob (by content signature)');
+    }
+  }
+  
+  return blob;
 }
 
 async function uploadToDrive(sourceUrl, filename, config, dataUrl = null) {
@@ -834,6 +878,33 @@ async function uploadToDrive(sourceUrl, filename, config, dataUrl = null) {
         blob = await fileResponse.blob();
       }
       const contentType = blob.type || 'application/pdf';
+      
+      // Validate blob type - reject HTML or non-PDF content before upload
+      const isPDF = blob.type === 'application/pdf' || contentType === 'application/pdf';
+      const isHTML = blob.type === 'text/html' || contentType === 'text/html';
+      
+      // Additional check: read first bytes to detect HTML by content (if type is empty or suspicious)
+      let isHtmlByContent = false;
+      if ((!blob.type || blob.type === '' || !isPDF) && blob.size > 0) {
+        try {
+          const firstBytes = await blob.slice(0, Math.min(100, blob.size)).text();
+          const lowerFirstBytes = firstBytes.trim().toLowerCase();
+          isHtmlByContent = lowerFirstBytes.startsWith('<!doctype') || 
+                           lowerFirstBytes.startsWith('<html') ||
+                           firstBytes.includes('<!DOCTYPE') ||
+                           firstBytes.includes('<html');
+        } catch (e) {
+          // If we can't read, continue with type-based validation
+        }
+      }
+      
+      if (isHTML || isHtmlByContent) {
+        throw new Error(`HTML content detected instead of PDF (type: ${blob.type}${isHtmlByContent ? ', content signature detected' : ''}). Upload rejected.`);
+      }
+      
+      if (!isPDF && blob.size < 1000) {
+        throw new Error(`Suspiciously small file (${blob.size} bytes) with type ${blob.type}. Upload rejected.`);
+      }
 
       // CRITICAL: Always extract filename from source URL first (source of truth)
       // This ensures we get the correct original filename from the PDF URL
@@ -1131,8 +1202,25 @@ chrome.downloads.onChanged.addListener((downloadDelta) => {
   if (downloadDelta.state && downloadDelta.state.current === 'complete') {
     console.log(`[Background] ✅ Download completed: ${tracking.filename} (URL: ${url})`);
 
-    // Store data URL if available (for uploads without re-fetching)
+    // Validate data URL if available - reject HTML before storing
     if (tracking.dataUrl) {
+      // Validate data URL MIME type - reject HTML
+      const dataUrlMime = tracking.dataUrl.split(',')[0].split(':')[1]?.split(';')[0] || '';
+      
+      if (dataUrlMime === 'text/html' || dataUrlMime.includes('text/html')) {
+        console.error(`[Background] ❌ Rejected HTML data URL on completion: ${url}`);
+        // Mark as error instead of completed
+        const existing = findCompletedDownload(url);
+        if (existing) {
+          completedDownloads.set(existing.key, { status: 'error', progress: 0, error: 'HTML content detected instead of PDF' });
+        } else {
+          completedDownloads.set(url, { status: 'error', progress: 0, error: 'HTML content detected instead of PDF' });
+        }
+        sendDownloadStatusUpdate(url, 'error', 0, 'HTML content detected instead of PDF');
+        downloadTracking.delete(downloadId);
+        return;
+      }
+      
       // Check if there's an existing entry with different protocol
       const existingDataUrl = findDataUrlByUrl(url);
       if (existingDataUrl) {
