@@ -18,8 +18,15 @@ const pdfDataUrls = new Map(); // url -> dataUrl
 // Normalize URL for matching (removes protocol to handle http/https mismatch)
 function normalizeUrlForMatching(url) {
   if (!url) return url;
-  // Remove http:// or https:// prefix for matching
-  return url.replace(/^https?:\/\//i, '');
+  try {
+    // Remove http:// or https:// prefix for matching
+    const noProtocol = url.replace(/^https?:\/\//i, '');
+    // Decode to handle encoding differences (e.g. %20 vs space)
+    return decodeURIComponent(noProtocol);
+  } catch (e) {
+    // Fallback if decoding fails
+    return url.replace(/^https?:\/\//i, '');
+  }
 }
 
 // Find completed download by URL (handles http/https mismatch)
@@ -549,13 +556,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.dataUrl) {
       // Validate data URL MIME type - reject HTML
       const dataUrlMime = message.dataUrl.split(',')[0].split(':')[1]?.split(';')[0] || '';
-      
+
       if (dataUrlMime === 'text/html' || dataUrlMime.includes('text/html')) {
         console.error('[Background] ❌ Rejected HTML data URL:', originalUrl);
         sendResponse({ success: false, error: 'HTML content detected instead of PDF' });
         return true;
       }
-      
+
       // Use data URL from content script (preserves session/cookies)
       chrome.downloads.download({
         url: message.dataUrl,
@@ -775,23 +782,23 @@ function dataURLtoBlob(dataURL) {
     u8arr[n] = bstr.charCodeAt(n);
   }
   const blob = new Blob([u8arr], { type: mime });
-  
+
   // Validate blob - check if it's HTML by examining first bytes
   if (mime === 'text/html' || mime.includes('text/html')) {
     throw new Error('HTML content detected in data URL');
   }
-  
+
   // Check first few bytes for HTML signature (<html, <!DOCTYPE, etc.)
   if (u8arr.length > 0) {
     const firstBytes = String.fromCharCode.apply(null, Array.from(u8arr.slice(0, Math.min(100, u8arr.length))));
-    if (firstBytes.trim().toLowerCase().startsWith('<!doctype') || 
-        firstBytes.trim().toLowerCase().startsWith('<html') ||
-        firstBytes.includes('<!DOCTYPE') ||
-        firstBytes.includes('<html')) {
+    if (firstBytes.trim().toLowerCase().startsWith('<!doctype') ||
+      firstBytes.trim().toLowerCase().startsWith('<html') ||
+      firstBytes.includes('<!DOCTYPE') ||
+      firstBytes.includes('<html')) {
       throw new Error('HTML content detected in blob (by content signature)');
     }
   }
-  
+
   return blob;
 }
 
@@ -878,30 +885,30 @@ async function uploadToDrive(sourceUrl, filename, config, dataUrl = null) {
         blob = await fileResponse.blob();
       }
       const contentType = blob.type || 'application/pdf';
-      
+
       // Validate blob type - reject HTML or non-PDF content before upload
       const isPDF = blob.type === 'application/pdf' || contentType === 'application/pdf';
       const isHTML = blob.type === 'text/html' || contentType === 'text/html';
-      
+
       // Additional check: read first bytes to detect HTML by content (if type is empty or suspicious)
       let isHtmlByContent = false;
       if ((!blob.type || blob.type === '' || !isPDF) && blob.size > 0) {
         try {
           const firstBytes = await blob.slice(0, Math.min(100, blob.size)).text();
           const lowerFirstBytes = firstBytes.trim().toLowerCase();
-          isHtmlByContent = lowerFirstBytes.startsWith('<!doctype') || 
-                           lowerFirstBytes.startsWith('<html') ||
-                           firstBytes.includes('<!DOCTYPE') ||
-                           firstBytes.includes('<html');
+          isHtmlByContent = lowerFirstBytes.startsWith('<!doctype') ||
+            lowerFirstBytes.startsWith('<html') ||
+            firstBytes.includes('<!DOCTYPE') ||
+            firstBytes.includes('<html');
         } catch (e) {
           // If we can't read, continue with type-based validation
         }
       }
-      
+
       if (isHTML || isHtmlByContent) {
         throw new Error(`HTML content detected instead of PDF (type: ${blob.type}${isHtmlByContent ? ', content signature detected' : ''}). Upload rejected.`);
       }
-      
+
       if (!isPDF && blob.size < 1000) {
         throw new Error(`Suspiciously small file (${blob.size} bytes) with type ${blob.type}. Upload rejected.`);
       }
@@ -993,11 +1000,11 @@ async function uploadToDrive(sourceUrl, filename, config, dataUrl = null) {
 
       const result = await uploadResponse.json();
       console.log(`[Background] ✅ Drive upload successful: ${driveFileName} (ID: ${result.id})`);
-      
+
       // Construct webViewLink from file ID (Drive API doesn't return it in upload response)
       // Format: https://drive.google.com/file/d/{fileId}/view
       const webViewLink = result.id ? `https://drive.google.com/file/d/${result.id}/view` : null;
-      
+
       return {
         success: true,
         filename: driveFileName,
@@ -1206,7 +1213,7 @@ chrome.downloads.onChanged.addListener((downloadDelta) => {
     if (tracking.dataUrl) {
       // Validate data URL MIME type - reject HTML
       const dataUrlMime = tracking.dataUrl.split(',')[0].split(':')[1]?.split(';')[0] || '';
-      
+
       if (dataUrlMime === 'text/html' || dataUrlMime.includes('text/html')) {
         console.error(`[Background] ❌ Rejected HTML data URL on completion: ${url}`);
         // Mark as error instead of completed
@@ -1220,7 +1227,7 @@ chrome.downloads.onChanged.addListener((downloadDelta) => {
         downloadTracking.delete(downloadId);
         return;
       }
-      
+
       // Check if there's an existing entry with different protocol
       const existingDataUrl = findDataUrlByUrl(url);
       if (existingDataUrl) {
