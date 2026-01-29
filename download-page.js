@@ -464,10 +464,12 @@ async function processSequentially(pdfList) {
     
     // Check current status
     const statusEntry = findStatusByUrl(url);
-    const needsDownload = !statusEntry || !statusEntry.status.downloaded;
+    // Only download if not already downloaded AND not failed (don't retry failed downloads)
+    const needsDownload = (!statusEntry || !statusEntry.status.downloaded) && 
+                         (!statusEntry || statusEntry.status.status !== 'error');
     const needsUpload = statusEntry && statusEntry.status.downloaded && !statusEntry.status.uploaded;
     
-    // Download if needed
+    // Download if needed (skip if already failed)
     if (needsDownload) {
       updateProcessStatus(`Processing ${processState.currentIndex}/${processState.totalPDFs}: Downloading... (${remaining} remaining)`);
       
@@ -483,10 +485,11 @@ async function processSequentially(pdfList) {
       await waitForDownloadsToComplete([url]);
     }
     
-    // Upload if needed (and download completed)
+    // Upload if needed (and download completed successfully)
     if (!processState.isStopped) {
       const currentStatus = findStatusByUrl(url);
-      if (currentStatus && currentStatus.status.downloaded && !currentStatus.status.uploaded) {
+      // Only upload if download completed successfully (not if it failed)
+      if (currentStatus && currentStatus.status.downloaded && !currentStatus.status.uploaded && currentStatus.status.status !== 'error') {
         updateProcessStatus(`Processing ${processState.currentIndex}/${processState.totalPDFs}: Uploading... (${remaining} remaining)`);
         
         // Upload single PDF
@@ -494,6 +497,8 @@ async function processSequentially(pdfList) {
         
         // Wait for upload to complete
         await waitForUploadsToComplete([url]);
+      } else if (currentStatus && currentStatus.status.status === 'error') {
+        console.log(`[Download Page] Skipping upload for ${url} due to download error: ${currentStatus.status.error}`);
       }
     }
   }
@@ -664,18 +669,84 @@ async function openBatchTabs(urls) {
   });
 }
 
-async function waitForDownloadsToComplete(urls, timeout = 60000) {
+async function waitForDownloadsToComplete(urls, timeout = 30000) {
   const startTime = Date.now();
-  while (Date.now() - startTime < timeout) {
+  const maxWaitTime = timeout; // Reduced from 60s to 30s to prevent long waits
+  
+  // Track when each download started (for stuck detection)
+  const downloadStartTimes = new Map();
+  urls.forEach(url => {
+    const statusEntry = findStatusByUrl(url);
+    if (statusEntry && statusEntry.status.status === 'downloading') {
+      downloadStartTimes.set(url, Date.now());
+    }
+  });
+  
+  while (Date.now() - startTime < maxWaitTime) {
     if (processState.isStopped) break;
     
     // Clean up closed tabs periodically
     await cleanupClosedTabs();
     
+    const statusChecks = urls.map(url => {
+      const statusEntry = findStatusByUrl(url);
+      const elapsed = downloadStartTimes.has(url) ? Date.now() - downloadStartTimes.get(url) : 0;
+      return {
+        url: url,
+        hasStatus: !!statusEntry,
+        status: statusEntry?.status?.status,
+        downloaded: statusEntry?.status?.downloaded,
+        error: statusEntry?.status?.error,
+        elapsed: elapsed
+      };
+    });
+    
     const allComplete = urls.every(url => {
       const statusEntry = findStatusByUrl(url);
       return statusEntry && statusEntry.status.downloaded;
     });
+    
+    // Check for errors - if any download failed, we should stop waiting
+    const hasError = urls.some(url => {
+      const statusEntry = findStatusByUrl(url);
+      return statusEntry && statusEntry.status.status === 'error';
+    });
+    
+    // Check for stuck downloads (downloading for more than 20 seconds without progress)
+    const hasStuckDownload = urls.some(url => {
+      const statusEntry = findStatusByUrl(url);
+      const elapsed = downloadStartTimes.get(url) ? Date.now() - downloadStartTimes.get(url) : 0;
+      return statusEntry && 
+             statusEntry.status.status === 'downloading' && 
+             elapsed > 20000 && // 20 seconds
+             (!statusEntry.status.progress || statusEntry.status.progress === 0);
+    });
+    
+    if (hasError || hasStuckDownload) {
+      // Mark stuck downloads as errors
+      if (hasStuckDownload) {
+        urls.forEach(url => {
+          const statusEntry = findStatusByUrl(url);
+          const elapsed = downloadStartTimes.get(url) ? Date.now() - downloadStartTimes.get(url) : 0;
+          if (statusEntry && 
+              statusEntry.status.status === 'downloading' && 
+              elapsed > 20000 &&
+              (!statusEntry.status.progress || statusEntry.status.progress === 0)) {
+            statusEntry.status.status = 'error';
+            statusEntry.status.error = 'Download stuck or timed out';
+            statusEntry.status.downloaded = false;
+          }
+        });
+        renderPDFList();
+      }
+      // Remove tabs from tracking even on error/stuck
+      urls.forEach(() => {
+        if (processState.activeTabs.length > 0) {
+          processState.activeTabs.shift();
+        }
+      });
+      return;
+    }
     
     if (allComplete) {
       // Remove completed tabs from tracking
@@ -689,6 +760,17 @@ async function waitForDownloadsToComplete(urls, timeout = 60000) {
     
     await new Promise(resolve => setTimeout(resolve, 1000));
   }
+  
+  // Timeout reached - mark incomplete downloads as errors
+  urls.forEach(url => {
+    const statusEntry = findStatusByUrl(url);
+    if (statusEntry && !statusEntry.status.downloaded && statusEntry.status.status !== 'error') {
+      statusEntry.status.status = 'error';
+      statusEntry.status.error = 'Download timeout';
+      statusEntry.status.downloaded = false;
+    }
+  });
+  renderPDFList();
 }
 
 async function waitForUploadsToComplete(urls, timeout = 120000) {
