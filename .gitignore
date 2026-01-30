@@ -22,9 +22,10 @@ downloads/
 # Node modules (if using npm)
 node_modules/
 
-# IDE files
+# IDE / Cursor
 .vscode/
 .idea/
+.cursor/
 *.swp
 *.swo
 *~

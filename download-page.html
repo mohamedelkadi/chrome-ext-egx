@@ -342,6 +342,37 @@
       font-size: 14px;
       color: #666;
     }
+
+    .pagination-bar {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      padding: 16px;
+      margin-bottom: 16px;
+      background: #f8f9fa;
+      border-radius: 8px;
+    }
+
+    .pagination-bar .pagination-info {
+      font-size: 14px;
+      font-weight: 600;
+      color: #333;
+    }
+
+    .pagination-bar .pagination-btn {
+      padding: 8px 16px;
+      font-size: 13px;
+    }
+
+    .load-more-container {
+      text-align: center;
+      padding: 20px;
+    }
+
+    .load-more-container .btn-secondary {
+      min-width: 140px;
+    }
   </style>
 </head>
 
@@ -379,6 +410,11 @@
             <option value="failed">Failed</option>
             <option value="unknown">Unknown</option>
           </select>
+        </div>
+        <div class="filter-group" style="display: flex; gap: 10px; align-items: center;">
+          <label for="reutersCodeFilter" style="font-weight: 600; color: #333;">Reuters Code:</label>
+          <input type="text" id="reutersCodeFilter" placeholder="e.g. EGX"
+            style="padding: 8px 12px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; min-width: 120px;">
         </div>
         <button class="btn-secondary" id="applyFiltersBtn" style="margin-left: auto;">
           <span>🔍</span> Apply Filters
@@ -434,7 +470,24 @@
         <p>Loading PDF URLs...</p>
       </div>
 
+      <div id="paginationBar" class="pagination-bar" style="display: none;">
+        <button type="button" class="btn-secondary pagination-btn" id="prevPageBtn" aria-label="Previous page">
+          ← Prev
+        </button>
+        <span class="pagination-info" id="paginationInfo">Page 1 of 1</span>
+        <button type="button" class="btn-secondary pagination-btn" id="nextPageBtn" aria-label="Next page">
+          Next →
+        </button>
+      </div>
+
       <ul class="pdf-list" id="pdfList"></ul>
+
+      <div id="loadMoreContainer" class="load-more-container" style="display: none;">
+        <button type="button" class="btn-secondary" id="loadMoreBtn">
+          Load more
+        </button>
+      </div>
+      <div id="loadMoreSentinel" aria-hidden="true" style="height: 1px; visibility: hidden;"></div>
     </div>
   </div>
 

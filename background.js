@@ -6,8 +6,10 @@ importScripts('service-account-auth.js');
 // URL to record ID mapping (from API)
 const urlToRecordId = new Map(); // url -> recordId (from API)
 
-// Download tracking: downloadId -> { url, filename }
-const downloadTracking = new Map(); // downloadId -> { url, filename }
+// Download tracking: downloadId -> { url, filename, originalUrl }
+const downloadTracking = new Map(); // downloadId -> { url, filename, originalUrl, dataUrl }
+// URL mapping: final URL (from content script) -> original URL (from page list)
+const urlMapping = new Map(); // finalUrl -> originalUrl
 
 // Completed downloads tracking: url -> { status: 'completed', progress: 100 }
 const completedDownloads = new Map(); // url -> { status, progress, error }
@@ -15,17 +17,21 @@ const completedDownloads = new Map(); // url -> { status, progress, error }
 // PDF data URLs storage: url -> dataUrl (for uploads without re-fetching)
 const pdfDataUrls = new Map(); // url -> dataUrl
 
-// Normalize URL for matching (removes protocol to handle http/https mismatch)
+// Normalize URL for matching (removes protocol, .pdf extension; case-insensitive for .PDF vs .pdf and host)
 function normalizeUrlForMatching(url) {
   if (!url) return url;
   try {
     // Remove http:// or https:// prefix for matching
-    const noProtocol = url.replace(/^https?:\/\//i, '');
+    let normalized = url.replace(/^https?:\/\//i, '');
+    // Remove trailing .pdf or .PDF extension for matching
+    normalized = normalized.replace(/\.pdf$/i, '');
     // Decode to handle encoding differences (e.g. %20 vs space)
-    return decodeURIComponent(noProtocol);
+    normalized = decodeURIComponent(normalized);
+    // Lowercase so .PDF vs .pdf and host casing (e.g. EGX vs egx) never break matching
+    return normalized.toLowerCase();
   } catch (e) {
-    // Fallback if decoding fails
-    return url.replace(/^https?:\/\//i, '');
+    let normalized = url.replace(/^https?:\/\//i, '').replace(/\.pdf$/i, '');
+    return normalized.toLowerCase();
   }
 }
 
@@ -101,7 +107,7 @@ async function getConfig() {
 }
 
 // Fetch URLs from API endpoint (GET /egx-pdfs)
-async function fetchUrlsFromEndpoint(newsSectorId = null, status = null, page = 1) {
+async function fetchUrlsFromEndpoint(newsSectorId = null, status = null, page = 1, nextCursor = null, reutersCode = null) {
   try {
     const config = await getConfig();
     const baseUrl = config.apiBaseUrl || 'http://localhost:8001';
@@ -128,7 +134,14 @@ async function fetchUrlsFromEndpoint(newsSectorId = null, status = null, page = 
     if (newsSectorId) {
       params.append('news_sector_id', newsSectorId);
     }
-    params.append('page', String(page));
+    if (reutersCode) {
+      params.append('reuters_code', reutersCode);
+    }
+    if (nextCursor) {
+      params.append('cursor', nextCursor);
+    } else {
+      params.append('page', String(page));
+    }
     params.append('page_size', '100'); // Max allowed
 
     const url = `${baseUrl}/egx-pdfs?${params.toString()}`;
@@ -168,14 +181,23 @@ async function fetchUrlsFromEndpoint(newsSectorId = null, status = null, page = 
 
     const urls = urlsWithIds.map(item => item.url);
 
-    console.log(`[Background] Fetched ${urls.length} URLs (total: ${data.total}, page: ${data.page}/${data.total_pages})`);
+    // Support both offset (total_pages) and cursor (has_more) APIs
+    const hasMore = !!data.has_more;
+    const totalPagesFromApi = data.total_pages;
+    const totalPages = totalPagesFromApi != null
+      ? totalPagesFromApi
+      : (hasMore ? 2 : 1);
+
+    console.log(`[Background] Fetched ${urls.length} URLs (total: ${data.total}, page: ${data.page}/${data.total_pages}, has_more: ${hasMore})`);
     return {
       success: true,
       urls: urls,
       count: urls.length,
       total: data.total,
-      page: data.page || page,
-      totalPages: data.total_pages || 1,
+      page: data.page != null ? data.page : page,
+      totalPages,
+      hasMore,
+      nextCursor: data.next_cursor || null,
       urlsWithIds: urlsWithIds // Include full metadata for frontend
     };
   } catch (error) {
@@ -205,8 +227,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'fetchUrlsFromEndpoint') {
-    // Fetch URLs from configured endpoint
-    fetchUrlsFromEndpoint(message.newsSectorId, message.status, message.page).then(result => {
+    // Fetch URLs from configured endpoint (supports cursor via message.nextCursor, reuters_code filter)
+    fetchUrlsFromEndpoint(message.newsSectorId, message.status, message.page || 1, message.nextCursor || null, message.reutersCode || null).then(result => {
       sendResponse(result);
     });
     return true;
@@ -369,6 +391,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'openSingleTab') {
     // Open a single PDF URL in a tab (for sequential processing with rate limiting)
     const url = message.url;
+    const originalUrl = message.originalUrl || url; // Original URL from page list (may have .PDF vs .pdf)
 
     if (!url) {
       sendResponse({ success: false, error: 'No URL provided' });
@@ -383,6 +406,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         console.error('[Background] Failed to create tab:', chrome.runtime.lastError);
         sendResponse({ success: false, error: chrome.runtime.lastError.message });
       } else if (tab && tab.id) {
+        // Always store mapping: tabId -> originalUrl (so we can use original URL for status updates)
+        // This is critical because the browser may convert .PDF to .pdf when loading the page
+        // Even if originalUrl === url now, the tab's actual URL might change after navigation
+        urlMapping.set(tab.id, originalUrl);
         sendResponse({ success: true, tabId: tab.id });
       } else {
         console.error('[Background] Tab creation failed: tab is undefined');
@@ -552,7 +579,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'downloadPDFToDir') {
     // Download PDF to egx_pdfs subdirectory
     const filename = message.filename;
-    const originalUrl = message.url || '';
+    const finalUrl = message.url || ''; // Final URL from content script (window.location.href after redirect)
+    
+    // Try to find original URL from tab mapping (if tab was opened via openSingleTab)
+    // Otherwise, try to find by matching finalUrl against known URLs using normalization
+    let originalUrl = finalUrl;
+    if (sender && sender.tab && sender.tab.id) {
+      const mappedOriginal = urlMapping.get(sender.tab.id);
+      if (mappedOriginal) {
+        originalUrl = mappedOriginal;
+        // Clean up mapping after use
+        urlMapping.delete(sender.tab.id);
+      } else {
+        // Try to find original by matching finalUrl against completedDownloads keys using normalization
+        // This handles cases where .PDF was converted to .pdf
+        const existing = findCompletedDownload(finalUrl);
+        if (existing) {
+          originalUrl = existing.key;
+        } else {
+          // Also try to find in urlToRecordId map (from API) using normalization
+          // This ensures we get the original .PDF URL from the API
+          const recordId = findRecordIdByUrl(finalUrl);
+          if (recordId) {
+            // Find the original URL from urlToRecordId map
+            for (const [key, value] of urlToRecordId.entries()) {
+              if (value === recordId && normalizeUrlForMatching(key) === normalizeUrlForMatching(finalUrl)) {
+                originalUrl = key;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
 
     // Check if we received a data URL (blob) or a regular URL
     if (message.dataUrl) {

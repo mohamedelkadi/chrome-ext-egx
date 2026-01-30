@@ -5,7 +5,7 @@ let pdfUrls = [];
 let pdfStatus = {}; // Track status of each PDF
 let allPdfUrls = []; // Store all PDFs (before filtering)
 let newsTypes = []; // Store news types for filter dropdown
-let currentFilters = { newsType: '', status: '' }; // Current filter values
+let currentFilters = { newsType: '', status: '', reutersCode: '' }; // Current filter values
 
 // Batch processing state
 let processState = {
@@ -21,21 +21,47 @@ let processState = {
   autoContinue: false // Whether to auto-continue to next page
 };
 
-// Normalize URL for matching (removes protocol to handle http/https mismatch)
+// Promise resolver for fetchUrls (allows awaiting fetch completion)
+let fetchUrlsResolver = null;
+// When true, next handleUrlsFetched will append to list instead of replacing (for Load more / infinite scroll)
+let fetchAppendMode = false;
+let loadMoreInProgress = false;
+// Cursor for cursor-based API (next_cursor from last response)
+let lastNextCursor = null;
+
+// Normalize URL for matching (removes protocol, trailing .pdf, trailing slash; case-insensitive)
 function normalizeUrlForMatching(url) {
   if (!url) return url;
   try {
     // Remove http:// or https:// prefix for matching
-    const noProtocol = url.replace(/^https?:\/\//i, '');
+    let normalized = url.replace(/^https?:\/\//i, '');
+    // Remove trailing .pdf or .PDF extension for matching (handles .pdf vs .PDF capitalization)
+    normalized = normalized.replace(/\.pdf$/i, '');
+    // Remove trailing slash
+    normalized = normalized.replace(/\/$/, '');
     // Decode to handle encoding differences (e.g. %20 vs space)
-    return decodeURIComponent(noProtocol);
+    normalized = decodeURIComponent(normalized);
+    // Lowercase so host/path casing (e.g. .PDF vs .pdf, EGX vs egx) never breaks matching
+    return normalized.toLowerCase();
   } catch (e) {
-    // Fallback if decoding fails
-    return url.replace(/^https?:\/\//i, '');
+    let normalized = url.replace(/^https?:\/\//i, '').replace(/\.pdf$/i, '').replace(/\/$/, '');
+    return normalized.toLowerCase();
   }
 }
 
-// Find status entry by URL (handles http/https mismatch)
+// Get path stem for matching (last path segment without .pdf extension; case-insensitive)
+function getPathStem(url) {
+  if (!url) return '';
+  try {
+    const u = new URL(url, 'http://dummy');
+    const segment = u.pathname.split('/').filter(Boolean).pop() || '';
+    return segment.replace(/\.pdf$/i, '').toLowerCase();
+  } catch (e) {
+    return '';
+  }
+}
+
+// Find status entry by URL (handles http/https mismatch and .pdf extension)
 function findStatusByUrl(url) {
   if (!url) return null;
   const normalized = normalizeUrlForMatching(url);
@@ -43,10 +69,20 @@ function findStatusByUrl(url) {
   if (pdfStatus[url]) {
     return { key: url, status: pdfStatus[url] };
   }
-  // Try normalized match
+  // Try normalized match (protocol + trailing .pdf stripped)
   for (const key in pdfStatus) {
-    if (normalizeUrlForMatching(key) === normalized) {
+    const keyNormalized = normalizeUrlForMatching(key);
+    if (keyNormalized === normalized) {
       return { key: key, status: pdfStatus[key] };
+    }
+  }
+  // Fallback: match by path stem (e.g. 332968_1) when API returns URL without .pdf but background sends with .pdf
+  const incomingStem = getPathStem(url);
+  if (incomingStem) {
+    for (const key in pdfStatus) {
+      if (getPathStem(key) === incomingStem) {
+        return { key: key, status: pdfStatus[key] };
+      }
     }
   }
   return null;
@@ -64,7 +100,10 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 function setupEventListeners() {
-  document.getElementById('fetchUrlsBtn').addEventListener('click', fetchUrls);
+  document.getElementById('fetchUrlsBtn').addEventListener('click', () => {
+    processState.currentPage = 1;
+    fetchUrls();
+  });
   document.getElementById('processAllBtn').addEventListener('click', processAll);
   document.getElementById('pauseBtn').addEventListener('click', togglePause);
   document.getElementById('stopBtn').addEventListener('click', stopProcessing);
@@ -72,6 +111,25 @@ function setupEventListeners() {
   document.getElementById('batchSize').addEventListener('change', (e) => {
     processState.batchSize = parseInt(e.target.value) || 3;
   });
+  document.getElementById('prevPageBtn').addEventListener('click', () => goToPage(processState.currentPage - 1));
+  document.getElementById('nextPageBtn').addEventListener('click', () => goToPage(processState.currentPage + 1));
+  document.getElementById('loadMoreBtn').addEventListener('click', loadMore);
+
+  // Infinite scroll: when sentinel is visible, load next page
+  const sentinel = document.getElementById('loadMoreSentinel');
+  if (sentinel && typeof IntersectionObserver !== 'undefined') {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry || !entry.isIntersecting) return;
+        if (loadMoreInProgress || processState.currentPage >= processState.totalPages) return;
+        if (document.getElementById('loading').style.display === 'block') return;
+        loadMore();
+      },
+      { root: null, rootMargin: '200px', threshold: 0 }
+    );
+    observer.observe(sentinel);
+  }
 
   // Listen for messages from background script
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -155,24 +213,88 @@ function handleMessage(event) {
   }
 }
 
-async function fetchUrls() {
+async function fetchUrls(options = {}) {
   const loading = document.getElementById('loading');
   const errorMsg = document.getElementById('errorMessage');
+  const append = options.append === true;
 
+  fetchAppendMode = append;
   loading.style.display = 'block';
   errorMsg.style.display = 'none';
-  document.getElementById('pdfList').innerHTML = '';
+  if (!append) {
+    document.getElementById('pdfList').innerHTML = '';
+  }
 
   // Get current filter values
   const newsTypeFilter = document.getElementById('newsTypeFilter').value;
   const statusFilter = document.getElementById('statusFilter').value;
+  const reutersCodeFilter = (document.getElementById('reutersCodeFilter') && document.getElementById('reutersCodeFilter').value.trim()) || '';
 
+  // Create a promise that resolves when handleUrlsFetched is called
+  const fetchPromise = new Promise((resolve, reject) => {
+    fetchUrlsResolver = { resolve, reject };
+    // Timeout after 30 seconds to prevent hanging
+    setTimeout(() => {
+      if (fetchUrlsResolver) {
+        fetchUrlsResolver.reject(new Error('Fetch URLs timeout'));
+        fetchUrlsResolver = null;
+      }
+    }, 30000);
+  });
+
+  if (!append) lastNextCursor = null;
   sendToBackground({
     type: 'fetchUrlsFromEndpoint',
     newsSectorId: newsTypeFilter || null,
     status: statusFilter || null,
-    page: processState.currentPage
+    reutersCode: reutersCodeFilter || null,
+    page: processState.currentPage,
+    nextCursor: append ? lastNextCursor : undefined
   });
+
+  return fetchPromise;
+}
+
+function goToPage(page) {
+  const pageNum = Math.max(1, Math.min(page, processState.totalPages));
+  if (pageNum === processState.currentPage) return;
+  processState.currentPage = pageNum;
+  fetchUrls();
+}
+
+async function loadMore() {
+  if (!lastNextCursor && processState.currentPage >= processState.totalPages) return;
+  if (loadMoreInProgress) return;
+  loadMoreInProgress = true;
+  if (!lastNextCursor) processState.currentPage++;
+  try {
+    await fetchUrls({ append: true });
+  } catch (e) {
+    loadMoreInProgress = false;
+  }
+}
+
+function updatePaginationUI() {
+  const bar = document.getElementById('paginationBar');
+  const info = document.getElementById('paginationInfo');
+  const prevBtn = document.getElementById('prevPageBtn');
+  const nextBtn = document.getElementById('nextPageBtn');
+  const loadMoreContainer = document.getElementById('loadMoreContainer');
+
+  if (processState.totalPages > 1) {
+    if (bar) bar.style.display = 'flex';
+    info.textContent = `Page ${processState.currentPage} of ${processState.totalPages}`;
+    prevBtn.disabled = processState.currentPage <= 1;
+    nextBtn.disabled = processState.currentPage >= processState.totalPages;
+  } else {
+    if (bar) bar.style.display = 'none';
+  }
+
+  if ((processState.totalPages > 1 && processState.currentPage < processState.totalPages) || lastNextCursor) {
+    if (loadMoreContainer) loadMoreContainer.style.display = 'block';
+  } else {
+    if (loadMoreContainer) loadMoreContainer.style.display = 'none';
+  }
 }
 
 async function fetchNewsTypes() {
@@ -243,18 +365,28 @@ function handleUrlsFetched(data, error) {
   const loading = document.getElementById('loading');
   loading.style.display = 'none';
 
+  // Resolve the fetchUrls promise if it exists
+  if (fetchUrlsResolver) {
+    if (error) {
+      fetchUrlsResolver.reject(error);
+    } else {
+      fetchUrlsResolver.resolve(data);
+    }
+    fetchUrlsResolver = null;
+  }
+
   if (error) {
     console.error('[Download Page] Error fetching URLs:', error);
     showError(error);
+    loadMoreInProgress = false;
     return;
   }
 
   if (data && data.success && data.urlsWithIds && Array.isArray(data.urlsWithIds)) {
-    console.log(`[Download Page] Successfully fetched ${data.urlsWithIds.length} URLs`);
+    console.log(`[Download Page] Successfully fetched ${data.urlsWithIds.length} URLs` + (fetchAppendMode ? ' (append)' : ''));
 
-    // Store all PDFs (before filtering)
-    allPdfUrls = data.urlsWithIds.map(item => item.url);
-    pdfStatus = {};
+    const newUrls = data.urlsWithIds.map(item => item.url);
+    const newStatus = {};
 
     // Initialize status for each PDF with metadata
     // Initialize status for each PDF with metadata
@@ -273,7 +405,7 @@ function handleUrlsFetched(data, error) {
         isUploaded = true;
       }
 
-      pdfStatus[item.url] = {
+      newStatus[item.url] = {
         status: initialStatus,
         downloaded: isDownloaded,
         uploaded: isUploaded,
@@ -285,15 +417,30 @@ function handleUrlsFetched(data, error) {
       };
     });
 
-    // Store all PDFs and render (no need to call applyFilters since fetchUrls already uses current filter values)
-    pdfUrls = allPdfUrls;
+    if (fetchAppendMode) {
+      pdfUrls = [...pdfUrls, ...newUrls];
+      pdfStatus = { ...pdfStatus, ...newStatus };
+      allPdfUrls = pdfUrls;
+      processState.currentPage++;
+      fetchAppendMode = false;
+      loadMoreInProgress = false;
+    } else {
+      allPdfUrls = newUrls;
+      pdfStatus = newStatus;
+      pdfUrls = allPdfUrls;
+    }
 
-    // Update pagination info
-    if (data.page) processState.currentPage = data.page;
-    if (data.totalPages) processState.totalPages = data.totalPages;
+    // Update pagination info (support cursor API: hasMore, nextCursor)
+    lastNextCursor = data.nextCursor != null ? data.nextCursor : null;
+    if (data.page != null) processState.currentPage = data.page;
+    if (data.totalPages != null) processState.totalPages = data.totalPages;
+    if (data.hasMore && (data.totalPages == null || data.totalPages <= 1)) {
+      processState.totalPages = Math.max(processState.totalPages, processState.currentPage + 1);
+    }
 
     renderPDFList();
     updateStatusBar();
+    updatePaginationUI();
   } else if (data && data.success && data.urls && Array.isArray(data.urls)) {
     // Fallback for old format
     console.log(`[Download Page] Successfully fetched ${data.urls.length} URLs (old format)`);
@@ -312,12 +459,15 @@ function handleUrlsFetched(data, error) {
 
     renderPDFList();
     updateStatusBar();
+    updatePaginationUI();
   } else if (data && !data.success) {
     console.error('[Download Page] Fetch failed:', data.error);
     showError(data.error || 'Failed to fetch URLs from endpoint');
+    loadMoreInProgress = false;
   } else {
     console.error('[Download Page] Invalid response format:', data);
     showError('Invalid response format from endpoint');
+    loadMoreInProgress = false;
   }
 }
 
@@ -451,7 +601,8 @@ async function processAll() {
   processState.batchSize = parseInt(document.getElementById('batchSize').value) || 3;
 
   // Get auto-continue setting
-  processState.autoContinue = document.getElementById('autoContinue').checked;
+  const autoContinueEl = document.getElementById('autoContinue');
+  processState.autoContinue = autoContinueEl ? autoContinueEl.checked : false;
 
   // Find PDFs that need processing (download or upload)
   const toProcess = pdfUrls.filter(url => {
@@ -515,6 +666,11 @@ async function processSequentially(pdfList) {
 
       // Open tab for this PDF (triggers auto-download)
       await openSingleTab(url);
+      
+      // Give the download a moment to start, then request status update
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      requestStatusUpdate();
+      await new Promise(resolve => setTimeout(resolve, 500));
 
       // Wait for download to complete
       await waitForDownloadsToComplete([url]);
@@ -539,6 +695,8 @@ async function processSequentially(pdfList) {
   }
 
   // Cleanup
+  const autoContinueCondition = processState.autoContinue && processState.currentPage < processState.totalPages;
+
   if (!processState.isStopped) {
     updateProcessStatus('Page complete! Closing tabs...');
 
@@ -558,14 +716,14 @@ async function processSequentially(pdfList) {
       await new Promise(resolve => setTimeout(resolve, 2000));
 
       // Continue processing
+      const toProcessNext = pdfUrls.filter(url => {
+        const statusEntry = findStatusByUrl(url);
+        if (!statusEntry) return true;
+        const status = statusEntry.status;
+        return !status.downloaded || (status.downloaded && !status.uploaded);
+      });
       if (pdfUrls.length > 0) {
-        const toProcess = pdfUrls.filter(url => {
-          const statusEntry = findStatusByUrl(url);
-          if (!statusEntry) return true;
-          const status = statusEntry.status;
-          return !status.downloaded || (status.downloaded && !status.uploaded);
-        });
-
+        const toProcess = toProcessNext;
         if (toProcess.length > 0) {
           processState.currentIndex = 0;
           processState.totalPDFs = toProcess.length;
@@ -573,6 +731,7 @@ async function processSequentially(pdfList) {
           return; // Don't call finishProcessing yet
         }
       }
+    } else {
     }
 
     updateProcessStatus('All done!');
@@ -590,6 +749,16 @@ async function waitForTabSlot() {
     if (processState.activeTabs.length < processState.batchSize) break;
     await new Promise(resolve => setTimeout(resolve, 500));
   }
+}
+
+// Close the first tracked tab (used after download/upload) and remove it from activeTabs
+function closeAndRemoveFirstTab() {
+  if (processState.activeTabs.length === 0) return;
+  const tabId = processState.activeTabs[0];
+  processState.activeTabs.shift();
+  chrome.tabs.remove(tabId, () => {
+    if (chrome.runtime.lastError) console.error('[Download Page] Error closing tab:', chrome.runtime.lastError);
+  });
 }
 
 // Clean up closed tabs from activeTabs array
@@ -617,7 +786,8 @@ async function openSingleTab(url) {
   return new Promise((resolve) => {
     sendToBackground({
       type: 'openSingleTab',
-      url: url
+      url: url,
+      originalUrl: url // Pass original URL from page list so background can use it for status updates
     }, (response) => {
       if (response && response.tabId) {
         processState.activeTabs.push(response.tabId);
@@ -692,11 +862,32 @@ function handleDownloadStatus(data) {
       status.progress = data.progress || 0;
       status.error = data.error || null;
 
+      console.log(`[Download Page] Status updated for ${data.url.slice(0, 60)}...: ${data.status} (${data.progress}%)`);
       renderPDFList();
       updateStatusBar();
     } else {
+      // Try to find by filename if URL matching failed
+      const filename = data.url.split('/').pop();
+      const matchingUrl = Object.keys(pdfStatus).find(url => {
+        const urlFilename = url.split('/').pop();
+        return normalizeUrlForMatching(urlFilename) === normalizeUrlForMatching(filename);
+      });
+      
+      if (matchingUrl) {
+        console.log(`[Download Page] Found status by filename match: ${filename} -> ${matchingUrl.slice(0, 60)}...`);
+        const status = pdfStatus[matchingUrl];
+        status.status = data.status;
+        status.downloaded = data.status === 'completed';
+        status.progress = data.progress || 0;
+        status.error = data.error || null;
+        renderPDFList();
+        updateStatusBar();
+      } else {
+        console.warn(`[Download Page] No status entry found for URL: ${data.url.slice(0, 60)}... (status: ${data.status})`);
+      }
     }
   } else {
+    console.warn('[Download Page] handleDownloadStatus called without URL:', data);
   }
 }
 
@@ -745,10 +936,22 @@ async function waitForDownloadsToComplete(urls, timeout = 30000) {
 
   // Track when each download started (for stuck detection)
   const downloadStartTimes = new Map();
+  const downloadInitiated = new Map(); // Track if download was ever initiated
+  
+  // Initialize tracking for all URLs
   urls.forEach(url => {
     const statusEntry = findStatusByUrl(url);
-    if (statusEntry && statusEntry.status.status === 'downloading') {
-      downloadStartTimes.set(url, Date.now());
+    if (statusEntry) {
+      if (statusEntry.status.status === 'downloading') {
+        downloadStartTimes.set(url, Date.now());
+        downloadInitiated.set(url, true);
+      } else if (statusEntry.status.status === 'pending') {
+        // Track pending downloads too - they should start soon
+        downloadInitiated.set(url, false);
+      }
+    } else {
+      // No status entry yet - mark as not initiated
+      downloadInitiated.set(url, false);
     }
   });
 
@@ -761,13 +964,24 @@ async function waitForDownloadsToComplete(urls, timeout = 30000) {
     const statusChecks = urls.map(url => {
       const statusEntry = findStatusByUrl(url);
       const elapsed = downloadStartTimes.has(url) ? Date.now() - downloadStartTimes.get(url) : 0;
+      const totalElapsed = Date.now() - startTime;
+      
+      // Check if download has started (transitioned from pending to downloading)
+      if (statusEntry && statusEntry.status.status === 'downloading' && !downloadInitiated.get(url)) {
+        downloadStartTimes.set(url, Date.now());
+        downloadInitiated.set(url, true);
+        console.log(`[Download Page] Download started for ${url} after ${totalElapsed}ms`);
+      }
+      
       return {
         url: url,
         hasStatus: !!statusEntry,
         status: statusEntry?.status?.status,
         downloaded: statusEntry?.status?.downloaded,
         error: statusEntry?.status?.error,
-        elapsed: elapsed
+        elapsed: elapsed,
+        totalElapsed: totalElapsed,
+        initiated: downloadInitiated.get(url) || false
       };
     });
 
@@ -791,6 +1005,16 @@ async function waitForDownloadsToComplete(urls, timeout = 30000) {
       return statusEntry && (statusEntry.status.status === 'error' || statusEntry.status.status === 'failed');
     });
 
+    // Check for downloads that never started (still pending after 10 seconds)
+    const hasNeverStarted = urls.some(url => {
+      const statusEntry = findStatusByUrl(url);
+      const totalElapsed = Date.now() - startTime;
+      return statusEntry &&
+        statusEntry.status.status === 'pending' &&
+        totalElapsed > 10000 && // 10 seconds
+        !downloadInitiated.get(url);
+    });
+    
     // Check for stuck downloads (downloading for more than 20 seconds without progress)
     const hasStuckDownload = urls.some(url => {
       const statusEntry = findStatusByUrl(url);
@@ -801,7 +1025,24 @@ async function waitForDownloadsToComplete(urls, timeout = 30000) {
         (!statusEntry.status.progress || statusEntry.status.progress === 0);
     });
 
-    if (hasError || hasStuckDownload) {
+    if (hasError || hasStuckDownload || hasNeverStarted) {
+      // Mark downloads that never started as errors
+      if (hasNeverStarted) {
+        urls.forEach(url => {
+          const statusEntry = findStatusByUrl(url);
+          const totalElapsed = Date.now() - startTime;
+          if (statusEntry &&
+            statusEntry.status.status === 'pending' &&
+            totalElapsed > 10000 &&
+            !downloadInitiated.get(url)) {
+            console.log(`[Download Page] Marking ${url} as error - download never started after ${totalElapsed}ms`);
+            statusEntry.status.status = 'error';
+            statusEntry.status.error = 'Download never started - timeout';
+            statusEntry.status.downloaded = false;
+          }
+        });
+        renderPDFList();
+      }
       // Mark stuck downloads as errors
       if (hasStuckDownload) {
         urls.forEach(url => {
@@ -819,23 +1060,16 @@ async function waitForDownloadsToComplete(urls, timeout = 30000) {
         });
         renderPDFList();
       }
-      // Remove tabs from tracking even on error/stuck
-      urls.forEach(() => {
-        if (processState.activeTabs.length > 0) {
-          processState.activeTabs.shift();
-        }
-      });
-      console.log(`[Download Page] Exiting wait due to ${hasError ? 'error' : 'stuck download'}`);
+      // Close and remove tabs from tracking even on error/stuck
+      urls.forEach(() => closeAndRemoveFirstTab());
+      const reason = hasError ? 'error' : (hasStuckDownload ? 'stuck download' : 'download never started');
+      console.log(`[Download Page] Exiting wait due to ${reason}`);
       return;
     }
 
     if (allComplete) {
-      // Remove completed tabs from tracking
-      urls.forEach(() => {
-        if (processState.activeTabs.length > 0) {
-          processState.activeTabs.shift(); // Remove first tab (FIFO)
-        }
-      });
+      // Close and remove completed tabs before proceeding to next batch
+      urls.forEach(() => closeAndRemoveFirstTab());
       console.log(`[Download Page] All downloads complete for batch`);
       return;
     }
@@ -843,15 +1077,33 @@ async function waitForDownloadsToComplete(urls, timeout = 30000) {
     await new Promise(resolve => setTimeout(resolve, 1000));
   }
 
-  // Timeout reached - mark incomplete downloads as errors
+  // Timeout reached - do one final status sync so we don't mark as timeout if completion just arrived
+  requestStatusUpdate();
+  await new Promise(resolve => setTimeout(resolve, 600));
+  const allCompleteAfterSync = urls.every(url => {
+    const statusEntry = findStatusByUrl(url);
+    return statusEntry && (statusEntry.status.status === 'completed' || statusEntry.status.downloaded === true);
+  });
+  if (allCompleteAfterSync) {
+    urls.forEach(() => closeAndRemoveFirstTab());
+    return;
+  }
+
+  // Mark incomplete downloads as errors and release/close tabs so next batch can proceed
   console.log(`[Download Page] Timeout reached after ${timeout}ms`);
+  urls.forEach(() => closeAndRemoveFirstTab());
   urls.forEach(url => {
     const statusEntry = findStatusByUrl(url);
     if (statusEntry && !statusEntry.status.downloaded && statusEntry.status.status !== 'error' && statusEntry.status.status !== 'completed') {
-      console.log(`[Download Page] Marking ${url} as timeout (status: ${statusEntry.status.status})`);
+      const wasInitiated = downloadInitiated.get(url);
+      const errorMsg = wasInitiated ? 'Download timeout' : 'Download never started - timeout';
+      console.log(`[Download Page] Marking ${url} as timeout (status: ${statusEntry.status.status}, initiated: ${wasInitiated})`);
       statusEntry.status.status = 'error';
-      statusEntry.status.error = 'Download timeout';
+      statusEntry.status.error = errorMsg;
       statusEntry.status.downloaded = false;
+    } else if (!statusEntry) {
+      // No status entry found - this might be a URL matching issue
+      console.warn(`[Download Page] No status entry found for ${url} - possible URL mismatch`);
     }
   });
   renderPDFList();
@@ -986,12 +1238,15 @@ function applyFilters() {
   // Get current filter values
   const newsTypeFilter = document.getElementById('newsTypeFilter').value;
   const statusFilter = document.getElementById('statusFilter').value;
+  const reutersCodeFilter = (document.getElementById('reutersCodeFilter') && document.getElementById('reutersCodeFilter').value.trim()) || '';
 
   // Store current filters
   currentFilters.newsType = newsTypeFilter;
   currentFilters.status = statusFilter;
+  currentFilters.reutersCode = reutersCodeFilter;
 
-  // Fetch new data from API with filter parameters (instead of filtering existing data)
+  // Fetch new data from API with filter parameters (reset to page 1)
+  processState.currentPage = 1;
   fetchUrls();
 }
 
