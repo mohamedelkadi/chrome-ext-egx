@@ -181,20 +181,32 @@ async function fetchUrlsFromEndpoint(newsSectorId = null, status = null, page = 
 
     const urls = urlsWithIds.map(item => item.url);
 
-    // Support both offset (total_pages) and cursor (has_more) APIs
+    // Support both offset (total_pages, total) and cursor (has_more) APIs — infinite pagination
     const hasMore = !!data.has_more;
-    const totalPagesFromApi = data.total_pages;
-    const totalPages = totalPagesFromApi != null
-      ? totalPagesFromApi
-      : (hasMore ? 2 : 1);
+    const pageSize = data.page_size || 100;
+    const currentPage = data.page != null ? data.page : page;
+    let totalPages;
+    if (data.total != null && data.total >= 0 && pageSize > 0) {
+      totalPages = Math.max(1, Math.ceil(data.total / pageSize));
+    } else if (data.total_pages != null && data.total_pages >= 1) {
+      totalPages = data.total_pages;
+    } else if (hasMore || data.next_cursor) {
+      totalPages = Math.max(currentPage + 1, 2);
+    } else {
+      totalPages = Math.max(1, currentPage);
+    }
+    // If API says there is more data, ensure we don't cap page count
+    if (hasMore || data.next_cursor) {
+      totalPages = Math.max(totalPages, currentPage + 1);
+    }
 
-    console.log(`[Background] Fetched ${urls.length} URLs (total: ${data.total}, page: ${data.page}/${data.total_pages}, has_more: ${hasMore})`);
+    console.log(`[Background] Fetched ${urls.length} URLs (total: ${data.total}, page: ${currentPage}/${totalPages}, has_more: ${hasMore})`);
     return {
       success: true,
       urls: urls,
       count: urls.length,
       total: data.total,
-      page: data.page != null ? data.page : page,
+      page: currentPage,
       totalPages,
       hasMore,
       nextCursor: data.next_cursor || null,
