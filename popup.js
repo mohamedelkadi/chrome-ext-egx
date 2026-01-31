@@ -8,7 +8,17 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     });
   }
-  
+
+  // Button to open Review Page
+  const openReviewPageBtn = document.getElementById('openReviewPageBtn');
+  if (openReviewPageBtn) {
+    openReviewPageBtn.addEventListener('click', () => {
+      chrome.tabs.create({
+        url: chrome.runtime.getURL('review-page.html')
+      });
+    });
+  }
+
   // Check if Download Manager button exists, if not create it
   const controls = document.querySelector('.controls');
   if (controls && !document.getElementById('openDownloadPageBtn')) {
@@ -31,12 +41,12 @@ function updateUI() {
   document.getElementById('pagesCount').textContent = extractionState.pagesProcessed;
   document.getElementById('pdfsCount').textContent = extractionState.pdfsFound;
   document.getElementById('downloadedCount').textContent = extractionState.pdfsDownloaded;
-  
-  const progress = extractionState.totalPages > 0 
-    ? (extractionState.pagesProcessed / extractionState.totalPages) * 100 
+
+  const progress = extractionState.totalPages > 0
+    ? (extractionState.pagesProcessed / extractionState.totalPages) * 100
     : 0;
   document.getElementById('progressFill').style.width = progress + '%';
-  
+
   // Save state
   chrome.storage.local.set({ extractionState });
 }
@@ -61,7 +71,7 @@ function resetState() {
   document.getElementById('startBtn').disabled = false;
   document.getElementById('stopBtn').disabled = true;
   updateStatus('idle', 'Ready');
-  
+
   // Enable export button if there are PDF links
   chrome.storage.local.get(['allPdfLinks'], (result) => {
     if (result.allPdfLinks && result.allPdfLinks.length > 0) {
