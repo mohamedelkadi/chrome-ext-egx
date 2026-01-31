@@ -107,7 +107,8 @@ async function getConfig() {
 }
 
 // Fetch URLs from API endpoint (GET /egx-pdfs)
-async function fetchUrlsFromEndpoint(newsSectorId = null, status = null, page = 1, nextCursor = null, reutersCode = null) {
+// Supports: start_sequence_id, end_sequence_id (range or offset), cursor, page
+async function fetchUrlsFromEndpoint(newsSectorId = null, status = null, page = 1, nextCursor = null, reutersCode = null, startSequenceId = null, endSequenceId = null) {
   try {
     const config = await getConfig();
     const baseUrl = config.apiBaseUrl || 'http://localhost:8001';
@@ -137,9 +138,17 @@ async function fetchUrlsFromEndpoint(newsSectorId = null, status = null, page = 
     if (reutersCode) {
       params.append('reuters_code', reutersCode);
     }
-    if (nextCursor) {
+    const startSeq = startSequenceId != null && startSequenceId !== '' ? parseInt(String(startSequenceId).trim(), 10) : null;
+    const endSeq = endSequenceId != null && endSequenceId !== '' ? parseInt(String(endSequenceId).trim(), 10) : null;
+    if (startSeq != null && !Number.isNaN(startSeq)) {
+      params.append('start_sequence_id', String(startSeq));
+      if (endSeq != null && !Number.isNaN(endSeq)) {
+        params.append('end_sequence_id', String(endSeq));
+      }
+    }
+    if (nextCursor != null && nextCursor !== '' && (startSeq == null || Number.isNaN(startSeq))) {
       params.append('cursor', nextCursor);
-    } else {
+    } else if (startSeq == null || Number.isNaN(startSeq)) {
       params.append('page', String(page));
     }
     params.append('page_size', '100'); // Max allowed
@@ -171,7 +180,9 @@ async function fetchUrlsFromEndpoint(newsSectorId = null, status = null, page = 
       status: item.status,
       newsSectorId: item.news_sector_id,
       apiStatus: item.status,
-      scrappedPdfFileUrl: item.scrapped_pdf_file_url
+      scrappedPdfFileUrl: item.scrapped_pdf_file_url,
+      reutersCode: item.reuters_code || null,
+      reviewedByHumanAt: item.reviewed_by_human_at || null
     }));
 
     // Store URL to record ID mapping
@@ -238,11 +249,88 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === 'updateApiRecord') {
+    getConfig().then(config => {
+      updateApiRecord(message.recordId, message.data, config)
+        .then(result => sendResponse({ success: true, data: result }))
+        .catch(error => sendResponse({ success: false, error: error.message }));
+    });
+    return true;
+  }
+
   if (message.type === 'fetchUrlsFromEndpoint') {
-    // Fetch URLs from configured endpoint (supports cursor via message.nextCursor, reuters_code filter)
-    fetchUrlsFromEndpoint(message.newsSectorId, message.status, message.page || 1, message.nextCursor || null, message.reutersCode || null).then(result => {
+    // Fetch URLs from configured endpoint (supports cursor, start_sequence_id, end_sequence_id, reuters_code)
+    fetchUrlsFromEndpoint(
+      message.newsSectorId,
+      message.status,
+      message.page || 1,
+      message.nextCursor || null,
+      message.reutersCode || null,
+      message.startSequenceId ?? null,
+      message.endSequenceId ?? null
+    ).then(result => {
       sendResponse(result);
     });
+    return true;
+  }
+
+  if (message.type === 'fetchPdfByIdentifier') {
+    // Fetch single EGX PDF by identifier (GET /egx-pdfs/identifier/{identifier})
+    (async () => {
+      try {
+        const identifier = (message.identifier || '').trim();
+        if (!identifier) {
+          sendResponse({ success: false, error: 'Identifier is required' });
+          return;
+        }
+        const config = await getConfig();
+        const baseUrl = config.apiBaseUrl || 'http://localhost:8001';
+        const headers = {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json'
+        };
+        if (config.apiKey) {
+          const credentials = btoa(config.apiKey);
+          headers['Authorization'] = `Basic ${credentials}`;
+        }
+        const url = `${baseUrl}/egx-pdfs/identifier/${encodeURIComponent(identifier)}`;
+        console.log('[Background] Fetching PDF by identifier:', url);
+        const response = await fetch(url, { method: 'GET', headers });
+        if (!response.ok) {
+          const errorText = await response.text();
+          if (response.status === 404) {
+            sendResponse({ success: false, error: 'Not found', items: [] });
+            return;
+          }
+          throw new Error(`HTTP ${response.status}: ${errorText}`);
+        }
+        const item = await response.json();
+        const urlsWithIds = [{
+          url: item.pdf_url,
+          recordId: item.id,
+          status: item.status,
+          newsSectorId: item.news_sector_id,
+          apiStatus: item.status,
+          scrappedPdfFileUrl: item.scrapped_pdf_file_url,
+          reutersCode: item.reuters_code || null,
+          reviewedByHumanAt: item.reviewed_by_human_at || null
+        }];
+        sendResponse({
+          success: true,
+          urls: urlsWithIds.map(i => i.url),
+          count: 1,
+          total: 1,
+          page: 1,
+          totalPages: 1,
+          hasMore: false,
+          nextCursor: null,
+          urlsWithIds
+        });
+      } catch (error) {
+        console.error('[Background] fetchPdfByIdentifier error:', error);
+        sendResponse({ success: false, error: error.message });
+      }
+    })();
     return true;
   }
 
@@ -592,7 +680,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // Download PDF to egx_pdfs subdirectory
     const filename = message.filename;
     const finalUrl = message.url || ''; // Final URL from content script (window.location.href after redirect)
-    
+
     // Try to find original URL from tab mapping (if tab was opened via openSingleTab)
     // Otherwise, try to find by matching finalUrl against known URLs using normalization
     let originalUrl = finalUrl;
