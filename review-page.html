@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="utf-8">
+    <title>EGX PDF Review</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1000px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.2);
+            overflow: hidden;
+        }
+
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 30px;
+            text-align: center;
+        }
+
+        .header h1 {
+            font-size: 28px;
+            margin-bottom: 10px;
+        }
+
+        .header p {
+            opacity: 0.9;
+            font-size: 14px;
+        }
+
+        .content {
+            padding: 30px;
+        }
+
+        .filters {
+            display: flex;
+            gap: 15px;
+            align-items: center;
+            margin-bottom: 20px;
+            padding: 15px;
+            background: #f8f9fa;
+            border-radius: 6px;
+            flex-wrap: wrap;
+        }
+
+        .filter-group {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+
+        .filter-group label {
+            font-weight: 600;
+            color: #333;
+        }
+
+        select,
+        input[type="text"] {
+            padding: 8px 12px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+
+        button {
+            padding: 12px 24px;
+            border: none;
+            border-radius: 6px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .btn-secondary {
+            background: #2196F3;
+            color: white;
+        }
+
+        .btn-secondary:hover {
+            background: #0b7dda;
+            transform: translateY(-2px);
+        }
+
+        .pdf-list {
+            list-style: none;
+        }
+
+        .pdf-item {
+            background: #f8f9fa;
+            border: 1px solid #e9ecef;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 15px;
+            transition: all 0.3s;
+        }
+
+        .pdf-item:hover {
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+            transform: translateY(-2px);
+        }
+
+        .pdf-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            margin-bottom: 10px;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .pdf-name {
+            font-weight: 600;
+            color: #333;
+            font-size: 16px;
+            word-break: break-all;
+        }
+
+        .drive-link {
+            color: #4CAF50;
+            text-decoration: none;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        .drive-link:hover {
+            text-decoration: underline;
+        }
+
+        .news-type-badge {
+            display: inline-block;
+            padding: 4px 8px;
+            background: #e3f2fd;
+            color: #1976d2;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .loading {
+            text-align: center;
+            padding: 40px;
+            color: #666;
+        }
+
+        .spinner {
+            border: 3px solid #f3f3f3;
+            border-top: 3px solid #667eea;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 20px;
+        }
+
+        @keyframes spin {
+            0% {
+                transform: rotate(0deg);
+            }
+
+            100% {
+                transform: rotate(360deg);
+            }
+        }
+
+        .pagination-bar {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 16px;
+            padding: 16px;
+            margin-bottom: 16px;
+            background: #f8f9fa;
+            border-radius: 8px;
+        }
+
+        .status-bar {
+            background: #f5f5f5;
+            padding: 15px;
+            border-radius: 6px;
+            margin-bottom: 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .load-more-container {
+            text-align: center;
+            padding: 20px;
+        }
+
+        /* Modal Styles */
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.5);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 1000;
+            opacity: 0;
+            visibility: hidden;
+            transition: all 0.3s;
+        }
+
+        .modal-overlay.active {
+            opacity: 1;
+            visibility: visible;
+        }
+
+        .modal-content {
+            background: white;
+            border-radius: 8px;
+            width: 90%;
+            max-width: 500px;
+            padding: 24px;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
+            transform: translateY(20px);
+            transition: transform 0.3s;
+        }
+
+        .modal-overlay.active .modal-content {
+            transform: translateY(0);
+        }
+
+        .modal-header {
+            font-size: 18px;
+            font-weight: 600;
+            margin-bottom: 20px;
+            color: #333;
+        }
+
+        .form-group {
+            margin-bottom: 15px;
+        }
+
+        .form-group label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 600;
+            font-size: 14px;
+            color: #555;
+        }
+
+        .form-group input,
+        .form-group select,
+        .form-group textarea {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-size: 14px;
+        }
+
+        .form-group textarea {
+            min-height: 80px;
+            resize: vertical;
+        }
+
+        .modal-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 10px;
+            margin-top: 24px;
+        }
+
+        .btn-cancel {
+            background: #f5f5f5;
+            color: #333;
+        }
+
+        .btn-cancel:hover {
+            background: #e0e0e0;
+        }
+
+        .btn-approve {
+            background: #4CAF50;
+            color: white;
+        }
+
+        .btn-approve:hover {
+            background: #45a049;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>📋 EGX PDF Review</h1>
+            <p>Review completed PDFs on Google Drive</p>
+        </div>
+        <div class="content">
+            <div id="errorMessage"
+                style="display: none; background: #f8d7da; color: #721c24; padding: 15px; border-radius: 6px; margin-bottom: 20px;">
+            </div>
+
+            <div class="filters">
+                <div class="filter-group">
+                    <label for="newsTypeFilter">News Type:</label>
+                    <select id="newsTypeFilter">
+                        <option value="">All</option>
+                    </select>
+                </div>
+                <div class="filter-group">
+                    <label for="reutersCodeFilter">Reuters Code:</label>
+                    <input type="text" id="reutersCodeFilter" placeholder="e.g. EGX">
+                </div>
+                <div class="filter-group">
+                    <label for="sequenceIdStartFilter">Sequence ID start:</label>
+                    <input type="text" id="sequenceIdStartFilter" placeholder="e.g. 332000">
+                </div>
+                <div class="filter-group">
+                    <label for="sequenceIdEndFilter">Sequence ID end:</label>
+                    <input type="text" id="sequenceIdEndFilter" placeholder="e.g. 332100">
+                </div>
+                <div class="filter-group">
+                    <label for="identifierFilter">Identifier:</label>
+                    <input type="text" id="identifierFilter" placeholder="e.g. 333095_1">
+                </div>
+                <button class="btn-secondary" id="applyFiltersBtn" style="margin-left: auto;">
+                    <span>🔍</span> Apply Filters
+                </button>
+            </div>
+
+            <div class="status-bar">
+                <div style="font-weight: 600;">Total Found: <span id="totalCount">0</span></div>
+            </div>
+
+            <div id="loading" class="loading" style="display: none;">
+                <div class="spinner"></div>
+                <p>Loading PDFs...</p>
+            </div>
+
+            <div id="paginationBar" class="pagination-bar" style="display: none;">
+                <button type="button" class="btn-secondary" id="prevPageBtn">← Prev</button>
+                <span id="paginationInfo">Page 1</span>
+                <button type="button" class="btn-secondary" id="nextPageBtn">Next →</button>
+            </div>
+
+            <ul class="pdf-list" id="pdfList"></ul>
+
+            <div id="loadMoreContainer" class="load-more-container" style="display: none;">
+                <button type="button" class="btn-secondary" id="loadMoreBtn">Load more</button>
+            </div>
+            <div id="loadMoreSentinel" style="height: 1px; visibility: hidden;"></div>
+        </div>
+    </div>
+
+    <!-- Review Modal -->
+    <div id="reviewModal" class="modal-overlay">
+        <div class="modal-content">
+            <div class="modal-header">Review Document</div>
+
+            <div class="form-group">
+                <label for="modalReutersCode">Reuters Code</label>
+                <input type="text" id="modalReutersCode" placeholder="Enter Reuters Code">
+            </div>
+
+            <div class="form-group">
+                <label for="modalNewsType">News Type</label>
+                <select id="modalNewsType">
+                    <!-- Populated by JS -->
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label for="modalComment">Comment</label>
+                <textarea id="modalComment" placeholder="Add a comment..."></textarea>
+            </div>
+
+            <div class="modal-actions">
+                <button class="btn-cancel" id="modalCancelBtn">Cancel</button>
+                <button class="btn-approve" id="modalApproveBtn">Approve</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="review-page.js"></script>
+</body>
+
+</html>
