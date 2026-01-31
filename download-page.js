@@ -281,9 +281,9 @@ function updatePaginationUI() {
   const nextBtn = document.getElementById('nextPageBtn');
   const loadMoreContainer = document.getElementById('loadMoreContainer');
 
-  if (processState.totalPages > 1) {
+  if (processState.currentPage >= 1) {
     if (bar) bar.style.display = 'flex';
-    info.textContent = `Page ${processState.currentPage} of ${processState.totalPages}`;
+    info.textContent = `Page ${processState.currentPage}`;
     prevBtn.disabled = processState.currentPage <= 1;
     nextBtn.disabled = processState.currentPage >= processState.totalPages;
   } else {
@@ -705,7 +705,7 @@ async function processSequentially(pdfList) {
 
     // Check if we should continue to next page
     if (processState.autoContinue && processState.currentPage < processState.totalPages) {
-      updateProcessStatus(`Loading next page (${processState.currentPage + 1}/${processState.totalPages})...`);
+      updateProcessStatus(`Loading page ${processState.currentPage + 1}...`);
       await new Promise(resolve => setTimeout(resolve, 2000));
 
       // Increment page and fetch next batch
@@ -1264,7 +1264,7 @@ function updateStatusBar() {
   const pending = total - downloaded;
 
   // Update counts with page info
-  const pageInfo = processState.totalPages > 1 ? ` (Page ${processState.currentPage}/${processState.totalPages})` : '';
+  const pageInfo = processState.currentPage >= 1 ? ` (Page ${processState.currentPage})` : '';
   document.getElementById('totalCount').textContent = `${total}${pageInfo}`;
   document.getElementById('downloadedCount').textContent = downloaded;
   document.getElementById('uploadedCount').textContent = uploaded;
