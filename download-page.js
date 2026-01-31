@@ -229,6 +229,9 @@ async function fetchUrls(options = {}) {
   const newsTypeFilter = document.getElementById('newsTypeFilter').value;
   const statusFilter = document.getElementById('statusFilter').value;
   const reutersCodeFilter = (document.getElementById('reutersCodeFilter') && document.getElementById('reutersCodeFilter').value.trim()) || '';
+  const sequenceIdStartFilter = (document.getElementById('sequenceIdStartFilter') && document.getElementById('sequenceIdStartFilter').value.trim()) || '';
+  const sequenceIdEndFilter = (document.getElementById('sequenceIdEndFilter') && document.getElementById('sequenceIdEndFilter').value.trim()) || '';
+  const identifierFilter = (document.getElementById('identifierFilter') && document.getElementById('identifierFilter').value.trim()) || '';
 
   // Create a promise that resolves when handleUrlsFetched is called
   const fetchPromise = new Promise((resolve, reject) => {
@@ -243,13 +246,27 @@ async function fetchUrls(options = {}) {
   });
 
   if (!append) lastNextCursor = null;
+
+  // When identifier is set, fetch single record by identifier (ignore append)
+  if (identifierFilter && !append) {
+    sendToBackground({
+      type: 'fetchPdfByIdentifier',
+      identifier: identifierFilter
+    }, (response) => {
+      handleUrlsFetched(response, response && !response.success ? (response.error || 'Fetch failed') : null);
+    });
+    return fetchPromise;
+  }
+
   sendToBackground({
     type: 'fetchUrlsFromEndpoint',
     newsSectorId: newsTypeFilter || null,
     status: statusFilter || null,
     reutersCode: reutersCodeFilter || null,
     page: processState.currentPage,
-    nextCursor: append ? lastNextCursor : undefined
+    nextCursor: append ? lastNextCursor : undefined,
+    startSequenceId: sequenceIdStartFilter || null,
+    endSequenceId: sequenceIdEndFilter || null
   });
 
   return fetchPromise;
@@ -413,7 +430,8 @@ function handleUrlsFetched(data, error) {
         newsSectorId: item.newsSectorId,
         recordId: item.recordId,
         apiStatus: item.apiStatus || 'pending',
-        scrappedPdfFileUrl: item.scrappedPdfFileUrl || null
+        scrappedPdfFileUrl: item.scrappedPdfFileUrl || null,
+        reutersCode: item.reutersCode || null
       };
     });
 
@@ -487,6 +505,7 @@ function renderPDFList() {
     const escapedUrl = url.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const escapedFilename = filename.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+    const escapedReuters = (status.reutersCode || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     li.innerHTML = `
       <div class="pdf-header">
         <div class="pdf-name">${index + 1}. ${escapedFilename}</div>
@@ -497,6 +516,7 @@ function renderPDFList() {
           <span>${getStatusText(status)}</span>
         </div>
       </div>
+      ${escapedReuters ? `<div class="pdf-reuters" style="font-size: 12px; color: #333; margin-bottom: 8px;">Reuters: <strong>${escapedReuters}</strong></div>` : ''}
       <div class="pdf-url">${escapedUrl}</div>
       ${status.scrappedPdfFileUrl ? `<div class="pdf-drive-link" style="margin-top: 8px; font-size: 12px;"><a href="${status.scrappedPdfFileUrl}" target="_blank" style="color: #2196F3; text-decoration: none;">📎 View on Google Drive</a></div>` : ''}
       <div class="pdf-actions">
@@ -1239,11 +1259,17 @@ function applyFilters() {
   const newsTypeFilter = document.getElementById('newsTypeFilter').value;
   const statusFilter = document.getElementById('statusFilter').value;
   const reutersCodeFilter = (document.getElementById('reutersCodeFilter') && document.getElementById('reutersCodeFilter').value.trim()) || '';
+  const sequenceIdStartFilter = (document.getElementById('sequenceIdStartFilter') && document.getElementById('sequenceIdStartFilter').value.trim()) || '';
+  const sequenceIdEndFilter = (document.getElementById('sequenceIdEndFilter') && document.getElementById('sequenceIdEndFilter').value.trim()) || '';
+  const identifierFilter = (document.getElementById('identifierFilter') && document.getElementById('identifierFilter').value.trim()) || '';
 
   // Store current filters
   currentFilters.newsType = newsTypeFilter;
   currentFilters.status = statusFilter;
   currentFilters.reutersCode = reutersCodeFilter;
+  currentFilters.sequenceIdStart = sequenceIdStartFilter;
+  currentFilters.sequenceIdEnd = sequenceIdEndFilter;
+  currentFilters.identifier = identifierFilter;
 
   // Fetch new data from API with filter parameters (reset to page 1)
   processState.currentPage = 1;
